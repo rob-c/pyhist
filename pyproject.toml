@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyhist"
+version = "1.0.0"
+description = "Pure-Python, NumPy-backed 1-D/2-D/3-D/N-D histograms, profiles, sparse grids, polygonal bins, efficiencies, and goodness-of-fit tests"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "Robert Currie", email = "robert.andrew.currie@gmail.com" }]
+keywords = ["histogram", "statistics", "hep", "root", "uhi", "profile", "efficiency", "numpy"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "numpy>=1.22",
+    "pycppstd @ git+https://github.com/rob-c/pycppstd@v1.2.0",
+    "pymaths @ git+https://github.com/rob-c/pymaths@v1.0.0",
+    "pyrandom @ git+https://github.com/rob-c/pyrandom@v1.0.0",
+    "pyrootfile @ git+https://github.com/rob-c/pyrootfile@v1.0.2",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/rob-c/pyhist"
+Repository = "https://github.com/rob-c/pyhist"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pyhist = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "RUF"]
+ignore = ["E741", "RUF022", "RUF023"]
