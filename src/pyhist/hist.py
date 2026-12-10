@@ -80,6 +80,35 @@ class Axis:
         """
         return {int(bin): str(label) for bin, label in (self._row.get("_labels") or {}).items()}
 
+    @property
+    def range(self) -> tuple[int, int] | None:
+        """The first and last bin of the range set on the axis - ``TAxis::SetRange``, whose
+        bit says there is one - by ROOT's bin numbers, a flow bin allowed at either end; and
+        ``None`` of an axis with no range, which is all of it.
+        """
+        row = self._row
+        if not int(row["TNamed"].get("fBits", 0) or 0) & fillrandom.AXIS_RANGE:
+            return None
+        return int(row.get("fFirst", 0) or 0), int(row.get("fLast", 0) or 0)
+
+    def set_range(self, first: int = 0, last: int = 0) -> None:
+        """``TAxis::SetRange``: bins ``first`` to ``last`` are the axis's range from now on.
+
+        A flow bin may be at either end of it. Two numbers that name no range take the range
+        off, as ROOT takes them: the last before the first, both below the axis, both past
+        its overflow, or both zero.
+        """
+        cells = self.nbins + 1
+        named = self._row["TNamed"]
+        bits = int(named.get("fBits", 0) or 0)
+        none = last < first or (first < 0 and last < 0) or (first > cells and last > cells)
+        if none or first == last == 0:
+            self._row["fFirst"], self._row["fLast"] = 1, self.nbins
+            named["fBits"] = bits & ~fillrandom.AXIS_RANGE
+            return
+        self._row["fFirst"], self._row["fLast"] = max(int(first), 0), min(int(last), cells)
+        named["fBits"] = bits | fillrandom.AXIS_RANGE
+
     def __len__(self) -> int:
         return self.nbins
 
@@ -605,20 +634,33 @@ class Histogram(Displayed):
     # -- ROOT's per-class hooks, which a profile answers its own way ----------
 
     def _from_bins(self, total_weight: float) -> bool:
-        """Whether ``GetStats`` must make the running sums again from the bins."""
-        return total_weight == 0 and self.entries > 0
+        """Whether ``GetStats`` must make the running sums again from the bins: when they
+        were thrown away, and when an axis has a range set on it, which the sums kept while
+        filling know nothing of."""
+        return (total_weight == 0 and self.entries > 0) or self._ranged()
+
+    def _ranged(self) -> bool:
+        """Has any axis a range set on it?"""
+        return any(axis.range is not None for axis in self.axes)
 
     def _moment_axes(self) -> int:
         """How many axes the running sums describe: the binned ones."""
         return len(self.axes)
 
+    def _stat_bins(self) -> tuple[slice, ...]:
+        """The bins the sums are made from, along each axis: every bin on it and neither flow
+        bin - or the range set on it, which may hold one (``TH1::GetStats``)."""
+        ranges = [axis.range or (1, axis.nbins) for axis in self.axes]
+        return tuple(slice(first, last + 1) for first, last in ranges)
+
     def _flat_inner(self, values: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-        """The bins on every axis, flow left out, in ROOT's order: x fastest."""
-        return values[(slice(1, -1),) * len(self.axes)].ravel(order="F")
+        """The bins the sums are made from, in ROOT's order: x fastest."""
+        return values[self._stat_bins()].ravel(order="F")
 
     def _centre_grid(self) -> list[np.ndarray[Any, Any]]:
-        """Each axis's bin centre at every bin on the axes, in ROOT's order."""
-        centres = [axis.root_centers()[1:-1] for axis in self.axes]
+        """Each axis's bin centre at every bin the sums are made from, in ROOT's order."""
+        cuts = self._stat_bins()
+        centres = [axis.root_centers()[cut] for axis, cut in zip(self.axes, cuts, strict=True)]
         grids = np.meshgrid(*centres, indexing="ij")
         return [grid.ravel(order="F") for grid in grids]
 
@@ -967,17 +1009,34 @@ class Histogram(Displayed):
         """
         return reshaping.rebinned(self, groups, name)
 
-    def projection(self, axes: str, name: str | None = None, ranges: Any = None) -> Histogram:
+    def projection(
+        self,
+        axes: str,
+        name: str | None = None,
+        ranges: Any = None,
+        *,
+        flow: tuple[bool, bool] = (True, True),
+        original: bool = False,
+        errors: bool = False,
+    ) -> Histogram:
         """``Project3D``, and the projections of two dimensions: the other axes summed away.
 
         ``axes`` names the axes kept, in the order the new histogram has them:
         ``"x"``, or ``"xy"`` for x along the new x axis and y along the new y.
         (ROOT's ``Project3D("xy")`` puts them the other way round; here the
         letters are simply in order.) ``ranges`` maps an axis summed over to
-        its first and last bin in ROOT's numbering; by default every bin,
-        flow and all, is summed.
+        its first and last bin in ROOT's numbering; by default it is the range
+        set on that axis, and with none every bin, flow and all - less the
+        underflow or the overflow when ``flow`` says so, ROOT's ``NUF`` and
+        ``NOF``.
+
+        An axis kept is taken within the range set on it, and the new axis is
+        those bins alone unless ``original`` keeps all of it; ``errors`` keeps
+        the squared errors where the histogram had none, ROOT's option ``e``.
         """
-        return reshaping.projection(self, axes, name, ranges)
+        return reshaping.projection(
+            self, axes, name, ranges, flow=flow, original=original, errors=errors
+        )
 
     def projection_x(self, name: str | None = None, y_range: Any = None) -> Histogram:
         """``ProjectionX``: sum over y - its bins ``y_range``, first and last, if given."""

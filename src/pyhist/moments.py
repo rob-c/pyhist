@@ -80,6 +80,8 @@ def statistics(histogram: Histogram) -> list[float]:
     The bins are the fallback ROOT takes when the sums have been thrown away,
     which it can tell from a total weight of zero; the sums from bins leave
     out the flow bins, as the running sums leave out what fell off the axes.
+    They are also what ROOT takes for a histogram with a range set on an axis
+    (``TAxis::SetRange``): the bins in range, and no others, are summed.
     """
     names = histogram._moment_names()
     homes = histogram._moment_homes()

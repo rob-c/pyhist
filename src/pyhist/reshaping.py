@@ -21,6 +21,7 @@ from . import errors as _errors
 from .arithmetic import copied, put_statistics, reset_statistics
 from .booking import Binning, axis_members, binning
 from .filling import running, store_cells
+from .fillrandom import bin_edges
 from .moments import effective_entries, statistics
 
 if TYPE_CHECKING:  # pragma: no cover - for the type checker, not for running
@@ -269,46 +270,146 @@ def _letters(histogram: Histogram, axes: str) -> list[int]:
     return picked
 
 
-def _sum_range(axis: Axis, given: Any) -> tuple[int, int]:
-    """The bins of a summed-out axis, as ROOT's projections clamp them."""
-    if given is None:
-        return 0, axis.nbins + 1
-    first, last = (int(bound) for bound in given)
-    if last < first:
-        return 0, axis.nbins + 1
-    return max(first, 0), min(last, axis.nbins + 1)
+def _own_range(axis: Axis) -> tuple[int, int] | None:
+    """The first and last bin of the range set on an axis, as a projection reads it.
 
-
-def projection(
-    histogram: Histogram, axes: str, name: str | None, ranges: Mapping[str, Any] | None
-) -> Histogram:
-    """``ProjectionX``, ``ProjectionY`` and ``Project3D``: a histogram summed over axes.
-
-    ``axes`` names what is kept, in the order the result has them - ``"x"``,
-    or ``"xy"`` for a ``TH2D`` of x against y - and every other axis is
-    summed over, flow bins and all unless ``ranges`` gives it ROOT's first
-    and last bin numbers. The running sums carry over when every bin on the
-    summed axes was taken and none of their flow, or when the total comes
-    out the same, and the entries only when all of it was; otherwise they
-    are made as ROOT makes them.
+    The range bit set by hand leaves both at zero, which ROOT's projections take as every bin.
     """
-    _counting(histogram, "projecting")
-    kept = _letters(histogram, axes)
-    summed = [axis for axis in range(len(histogram.axes)) if axis not in kept]
-    bounds = dict(ranges or {})
-    cuts = {axis: _sum_range(histogram.axes[axis], bounds.get("xyz"[axis])) for axis in summed}
+    return (1, axis.nbins) if axis.range == (0, 0) else axis.range
+
+
+def _sum_range(axis: Axis, given: Any, flow: tuple[bool, bool] = (True, True)) -> tuple[int, int]:
+    """The bins of a summed-out axis, as ROOT's projections take them.
+
+    Bins asked for are the ones summed, clamped to the axis. With none asked for it is the
+    range set on the axis, as ``TH2::DoProjection`` and ``TH3::Project3D`` read it; and with
+    no range every bin, the flow at each end too unless ``flow`` leaves that end out.
+    """
+    if given is not None and int(given[1]) >= int(given[0]):
+        return max(int(given[0]), 0), min(int(given[1]), axis.nbins + 1)
+    own = _own_range(axis)
+    if own is not None:
+        return own
+    return 1 - int(flow[0]), axis.nbins + int(flow[1])
+
+
+def _window(histogram: Histogram, axis: int) -> tuple[int, int] | None:
+    """The bins of a kept axis that a projection fills: those of its range, if it has one.
+
+    ROOT holds the range inside the axis (ROOT-8781), so the flow bins are never among them,
+    and a range of nothing but a flow bin leaves no bin to make a histogram of.
+    """
+    held = histogram.axes[axis]
+    own = _own_range(held)
+    if own is None:
+        return None
+    first, last = max(own[0], 1), min(own[1], held.nbins)
+    if last < first:
+        raise _errors.unsupported_error(
+            f"projecting {histogram.name!r} along {'xyz'[axis]} is not offered while the range "
+            f"set on that axis, bins {own[0]} to {own[1]}, holds none of its {held.nbins} bins: "
+            f"set a range that holds one, or take the range off"
+        )
+    return first, last
+
+
+def _windowed(values: Any, position: int, window: tuple[int, int], original: bool) -> Any:
+    """``values`` with only the window's bins along one axis, everything else there empty.
+
+    The axis keeps its length when the made histogram keeps the ``original`` axis, and is
+    otherwise the window's bins between two empty flow bins.
+    """
+    first, last = window
+    inside = np.take(values, range(first, last + 1), axis=position)
+    pad = [(0, 0)] * values.ndim
+    pad[position] = (first, values.shape[position] - 1 - last) if original else (1, 1)
+    return np.pad(inside, pad)
+
+
+def _taken(
+    histogram: Histogram,
+    kept: list[int],
+    cuts: dict[int, tuple[int, int]],
+    windows: dict[int, tuple[int, int]],
+    original: bool,
+) -> tuple[Any, Any]:
+    """The projection's bins and their squared errors, in the order ``kept`` has the axes."""
+    summed = list(cuts)
     cut = tuple(
         slice(cuts[axis][0], cuts[axis][1] + 1) if axis in cuts else slice(None)
         for axis in range(len(histogram.axes))
     )
     sums = _summed(histogram.values(flow=True).astype(np.float64)[cut], summed, kept)
     squares = _summed((histogram.errors(flow=True) ** 2)[cut], summed, kept)
-    made = _projected(histogram, kept, axes, name)
-    _finish(made, sums.ravel(order="F"), squares.ravel(order="F"), histogram._sumw2() is not None)
+    for position, axis in enumerate(kept):
+        if axis in windows:
+            sums = _windowed(sums, position, windows[axis], original)
+            squares = _windowed(squares, position, windows[axis], original)
+    return sums, squares
+
+
+def projection(
+    histogram: Histogram,
+    axes: str,
+    name: str | None,
+    ranges: Mapping[str, Any] | None,
+    *,
+    flow: tuple[bool, bool] = (True, True),
+    original: bool = False,
+    errors: bool = False,
+) -> Histogram:
+    """``ProjectionX``, ``ProjectionY`` and ``Project3D``: a histogram summed over axes.
+
+    ``axes`` names what is kept, in the order the result has them - ``"x"``,
+    or ``"xy"`` for a ``TH2D`` of x against y - and every other axis is
+    summed over: the bins ``ranges`` gives it by ROOT's first and last bin
+    numbers, else the range set on it, else all of it, flow bins too (but
+    for an end ``flow`` leaves out, ROOT's ``NUF`` and ``NOF``).
+
+    A kept axis with a range set on it is taken within the range, as ROOT
+    takes it: nothing outside is filled, and the new axis is those bins
+    alone unless ``original`` keeps the whole of it. ``errors`` keeps the
+    squared errors in a histogram that had none, ROOT's option ``e``.
+
+    Whether the running sums and the entries carry over is ROOT's to say,
+    and it says it differently for two axes and for three (see
+    :func:`_carried`); otherwise they are made as ROOT makes them.
+    """
+    _counting(histogram, "projecting")
+    kept = _letters(histogram, axes)
+    bounds = dict(ranges or {})
+    cuts = {
+        axis: _sum_range(histogram.axes[axis], bounds.get("xyz"[axis]), flow)
+        for axis in range(len(histogram.axes))
+        if axis not in kept
+    }
+    windows = {axis: found for axis in kept if (found := _window(histogram, axis)) is not None}
+    sums, squares = _taken(histogram, kept, cuts, windows, original)
+    made = _projected(histogram, kept, axes, name, {} if original else windows)
+    weighted = errors or histogram._sumw2() is not None
+    _finish(made, sums.ravel(order="F"), squares.ravel(order="F"), weighted)
     total = running(0.0, sums.ravel())
-    reuse = _spans(histogram, cuts, False) or _matches(histogram, total)
-    _projected_statistics(histogram, made, kept, reuse, _spans(histogram, cuts, True), total)
+    reuse, whole = _carried(histogram, cuts, flow, total)
+    _projected_statistics(histogram, made, kept, reuse, whole, total)
     return made
+
+
+def _carried(
+    histogram: Histogram, cuts: dict[int, tuple[int, int]], flow: tuple[bool, bool], total: float
+) -> tuple[bool, bool]:
+    """Whether a projection keeps the histogram's running sums, and its entries with them.
+
+    ROOT has two rules. ``TH2::DoProjection`` keeps the sums when the other axis was summed
+    over all its bins and none of its flow, or when the total comes out as the histogram's
+    own; and the entries only when the flow was summed too. ``TH3::DoProject1D`` and
+    ``DoProject2D`` keep the sums only when the total comes out the same, and the entries
+    with them unless the caller left a flow bin out.
+    """
+    matched = _matches(histogram, total)
+    if len(histogram.axes) == 3:
+        return matched, matched and all(flow)
+    carried = matched or _spans(histogram, cuts, False)
+    return carried, carried and _spans(histogram, cuts, True)
 
 
 def _spans(histogram: Histogram, cuts: dict[int, tuple[int, int]], flow: bool) -> bool:
@@ -336,42 +437,78 @@ def _matches(histogram: Histogram, total: float) -> bool:
     return weight != 0 and abs(weight - total) < abs(weight) * near
 
 
-def _projected(histogram: Histogram, kept: list[int], axes: str, name: str | None) -> Histogram:
-    """The empty ``TH1D`` or ``TH2D`` a projection fills, binned as the kept axes are."""
+def _projected(
+    histogram: Histogram,
+    kept: list[int],
+    axes: str,
+    name: str | None,
+    windows: dict[int, tuple[int, int]],
+) -> Histogram:
+    """The empty ``TH1D`` or ``TH2D`` a projection fills, binned as the kept axes are - or,
+    for an axis in ``windows``, as the bins of its window are."""
     from .hist import Histogram
 
     suffix = f"_p{axes}" if len(histogram.axes) == 2 else f"_{axes}"
-    specs = [_spec(histogram.axes[axis]) for axis in kept]
+    specs = [_spec(histogram.axes[axis], windows.get(axis)) for axis in kept]
     labels = [histogram.axes[axis].title for axis in kept]
     made = Histogram.book(
         name or histogram.name + suffix, *specs, title=histogram.title, labels=labels
     )
-    _keep_labels(made, histogram, kept)
+    _keep_labels(made, histogram, kept, windows)
     return made
 
 
-def _keep_labels(made: Histogram, source: Histogram, kept: list[int]) -> None:
+def _keep_labels(
+    made: Histogram,
+    source: Histogram,
+    kept: list[int],
+    windows: Mapping[int, tuple[int, int]] | None = None,
+) -> None:
     """The kept axes' bin labels, which ROOT's ``DoProjection`` copies with the axis.
 
     A label is a name for a bin rather than a number in it, so a projection that dropped the
     labels would rename every bin of the histogram it makes; ROOT keeps them, and so does this.
+    On an axis cut to a window each label stays with its bin, which is numbered from the
+    window's first, and the labels of the bins left out go with them.
     """
     core = made._core
     for position, axis in enumerate(kept):
-        labels = source.axes[axis].labels
+        first, last = (windows or {}).get(axis, (1, source.axes[axis].nbins))
+        labels = {
+            str(bin - first + 1): label
+            for bin, label in source.axes[axis].labels.items()
+            if first <= bin <= last
+        }
         if labels:
-            kept_axis = core[f"f{'XYZ'[position]}axis"]
-            kept_axis["_labels"] = {str(bin): label for bin, label in labels.items()}
+            core[f"f{'XYZ'[position]}axis"]["_labels"] = labels
 
 
-def _spec(axis: Axis) -> Any:
-    return (axis.nbins, axis.low, axis.high) if axis.even else axis.edges()
+def _spec(axis: Axis, window: tuple[int, int] | None = None) -> Any:
+    """How a kept axis is booked again: as it is, or over the bins of its window alone.
+
+    The window's ends are ``GetBinLowEdge`` of its first bin and ``GetBinUpEdge`` of its
+    last, which is where ROOT's ``DoProject1D`` takes them from.
+    """
+    if window is None:
+        return (axis.nbins, axis.low, axis.high) if axis.even else axis.edges()
+    first, last = window
+    if not axis.even:
+        return axis.edges()[first - 1 : last + 1]
+    low, up, _width = bin_edges(axis, [first, last])
+    return (last - first + 1, float(low[0]), float(up[1]))
 
 
 def _projected_statistics(
     histogram: Histogram, made: Histogram, kept: list[int], reuse: bool, whole: bool, total: float
 ) -> None:
-    """The running sums and entries of a projection, by ROOT's ``DoProjection`` rules."""
+    """The running sums and entries of a projection, by ROOT's ``DoProjection`` rules.
+
+    Sums that do not carry over are made from the bins: at once for a histogram of three
+    axes, whose ``DoProject1D`` and ``DoProject2D`` call ``ResetStats``, and when next asked
+    for one of two, whose ``DoProjection`` leaves them as ``SetBinContent`` did. The entries
+    that do not carry over are the total rounded - the effective entries rounded for a
+    ``TH2D`` out of three axes - or the effective entries themselves where errors are kept.
+    """
     if reuse:
         found = statistics(histogram)
         letters = "xyz"
@@ -383,6 +520,8 @@ def _projected_statistics(
             names.append(f"fTsumw{pair}")
         order = histogram._moment_names()
         put_statistics(made, [found[order.index(name)] for name in names])
+    elif len(histogram.axes) == 3:
+        reset_statistics(made)
     else:
         # What ROOT's SetBinContent leaves: one entry per bin set, no total
         # weight, and so running sums made from the bins when asked for.
@@ -392,6 +531,8 @@ def _projected_statistics(
         made._core["fEntries"] = histogram.entries
     elif made._sumw2() is not None:
         made._core["fEntries"] = effective_entries(made)
+    elif len(kept) == 2:
+        made._core["fEntries"] = math.floor(effective_entries(made) + 0.5)
     else:
         made._core["fEntries"] = math.floor(total + 0.5)
 

@@ -218,7 +218,7 @@ class Profile(Histogram):
         return PROFILE_NAMES[len(self.axes)]
 
     def _from_bins(self, total_weight: float) -> bool:
-        return total_weight == 0
+        return total_weight == 0 or self._ranged()
 
     def _moment_axes(self) -> int:
         return len(self.axes) + 1
