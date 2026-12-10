@@ -142,24 +142,30 @@ def split_title(title: str) -> tuple[str, list[str]]:
     """A title and the axis titles ROOT's ``"title;x;y;z"`` spelling carries.
 
     ``TH1::SetTitle`` splits at the semicolons: what comes first is the title,
-    and the rest, in order, the titles of the x, y and z axes.
+    and the next three, in order, the titles of the x, y and z axes - a fourth
+    is nobody's, and is dropped. A semicolon that is to stay one is written
+    ``#;``, as ROOT has it.
     """
-    parts = str(title).split(";", 3)
-    return parts[0], parts[1:]
+    parts = [part.replace("\0", ";") for part in str(title).replace("#;", "\0").split(";")]
+    return parts[0], parts[1:4]
 
 
 def _made_axes(
     axes: Sequence[Binning], titles: Sequence[str]
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """All three ``TAxis`` members, the unused ones the one-bin axis ROOT keeps."""
+    """All three ``TAxis`` members, the unused ones the one-bin axis ROOT keeps.
+
+    The titles go to the unused axes as to the others, as ``TH1::SetTitle`` gives them:
+    the y axis of a one-axis histogram is where the label of what it counts is kept.
+    """
     made = [
         axis_members(f"{letter}axis", axis.nbins, axis.low, axis.high, axis.stored)
         for letter, axis in zip("xyz", axes, strict=False)
     ]
-    for axis, label in zip(made, titles, strict=False):
-        axis["TNamed"]["fTitle"] = str(label)
     while len(made) < 3:
         made.append(axis_members("xyz"[len(made)] + "axis", 1, 0.0, 1.0, []))
+    for axis, label in zip(made, titles, strict=False):
+        axis["TNamed"]["fTitle"] = str(label)
     return made[0], made[1], made[2]
 
 

@@ -36,6 +36,40 @@ def test_1d_and_2d_histogram_fill_moments_rebin_and_projection() -> None:
     assert proj.values().sum() == pytest.approx(h2.values().sum())
 
 
+def test_a_title_names_the_axes_a_histogram_is_not_binned_along_too() -> None:
+    """ROOT 6.40.04: ``TH1D("h", "one;x;y", 5, 0, 10)`` has a y axis titled ``y`` - where the
+    label of what it counts goes - and a ``TH2D`` of ``"two;x;y;z"`` a z axis titled ``z``."""
+    one = Histogram.book("h", (5, 0.0, 10.0), title="one;x;y")
+    assert one.title == "one"
+    assert [one._core[f"f{letter}axis"]["TNamed"]["fTitle"] for letter in "XYZ"] == ["x", "y", ""]
+    two = Histogram.book("h", (5, 0.0, 10.0), (5, 0.0, 10.0), title="two;x;y;z")
+    assert [two._core[f"f{letter}axis"]["TNamed"]["fTitle"] for letter in "XYZ"] == ["x", "y", "z"]
+    profile = Profile.book("p", (5, 0.0, 10.0), title="prof;x;mean of y")
+    assert profile._core["fYaxis"]["TNamed"]["fTitle"] == "mean of y"
+    assert [axis.title for axis in one.axes] == ["x"]
+
+
+def test_a_profile_says_the_range_of_what_it_averages() -> None:
+    ranged = Profile.book("p", (5, 0.0, 10.0), value_range=(0.5, 3.0), error_option="s")
+    assert (ranged.value_range(), ranged.error_mode) == ((0.5, 3.0), "s")
+    assert Profile.book("q", (5, 0.0, 10.0)).value_range() == (0.0, 0.0)
+    flat = Profile.book("r", (5, 0.0, 10.0), (4, 0.0, 8.0), value_range=(1.0, 9.0))
+    assert flat.value_range() == (1.0, 9.0)
+
+
+def test_a_semicolon_written_with_a_hash_stays_in_the_title_it_is_in() -> None:
+    """ROOT 6.40.04: ``TH1D("h", "a #; b;x #; y", 5, 0, 10)`` is titled ``a ; b``, its x axis
+    ``x ; y``."""
+    made = Histogram.book("h", (5, 0.0, 10.0), title="a #; b;x #; y")
+    assert (made.title, made.axes[0].title) == ("a ; b", "x ; y")
+
+
+def test_a_fourth_title_after_the_axes_three_is_dropped() -> None:
+    """ROOT 6.40.04: ``TH1D("g", "t;x;y;z;w", 5, 0, 10)`` has a z axis titled ``z``."""
+    made = Histogram.book("g", (5, 0.0, 10.0), title="t;x;y;z;w")
+    assert [made._core[f"f{letter}axis"]["TNamed"]["fTitle"] for letter in "XYZ"] == ["x", "y", "z"]
+
+
 def test_profile_sparse_dense_poly_and_efficiency() -> None:
     prof = Profile.book("p", (10, 0.0, 10.0))
     xs = np.linspace(0.5, 9.5, 100)

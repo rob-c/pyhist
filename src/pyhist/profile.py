@@ -207,6 +207,11 @@ class Profile(Histogram):
     def _value_letter(self) -> str:
         return VALUES[len(self.axes)]
 
+    def value_range(self) -> tuple[float, float]:
+        """The range what is averaged must fall in - ``book``'s ``value_range`` - or two equal
+        numbers for none: ROOT's ``GetYmin`` and ``GetYmax`` of a ``TProfile``."""
+        return self._value_range()
+
     def _value_range(self) -> tuple[float, float]:
         """The range what is averaged must fall in, or two equal numbers for none."""
         bound = self._value_letter().upper()
