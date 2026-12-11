@@ -30,7 +30,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from pycppstd.contraction import accumulate, accumulate_at, fmuladd
+from pymaths.contraction import accumulate, accumulate_at, fmuladd
 
 if TYPE_CHECKING:  # pragma: no cover - for the type checker, not for running
     from .hist import Axis, Histogram

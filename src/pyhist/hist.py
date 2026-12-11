@@ -17,10 +17,10 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 import numpy as np
-from pyrootfile.rootarrays import ARRAYS
 
 from . import arithmetic, compare, distribution, filling, fillrandom, moments, reshaping, slicing
 from . import errors as _errors
+from ._arrays import ARRAYS
 from .booking import AXIS_STYLE, FILL, LINE, MARKER, histogram_members
 from .booking import axis_members as _axis
 from .display import Displayed

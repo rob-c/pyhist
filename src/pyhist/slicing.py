@@ -41,9 +41,9 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
-from pyrootfile.rootarrays import ARRAYS
 
 from . import errors as _errors
+from ._arrays import ARRAYS
 from .arithmetic import copied, reset_statistics
 from .booking import Binning
 from .filling import running, store_cells

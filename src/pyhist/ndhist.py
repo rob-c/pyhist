@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Any, NamedTuple
 
 import numpy as np
-from pycppstd.contraction import fmuladd
+from pymaths.contraction import fmuladd
 
 from .fillrandom import AXIS_RANGE
 

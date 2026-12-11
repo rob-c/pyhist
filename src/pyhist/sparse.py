@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
-from pycppstd.contraction import fmuladd
+from pymaths.contraction import fmuladd
 
 from . import errors as _errors
 from .hist import Axis

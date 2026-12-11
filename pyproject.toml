@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyhist"
-version = "1.1.1"
+version = "2.0.0"
 description = "Pure-Python, NumPy-backed 1-D/2-D/3-D/N-D histograms, profiles, sparse grids, polygonal bins, efficiencies, and goodness-of-fit tests"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,10 +21,8 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=1.22",
-    "pycppstd @ git+https://github.com/rob-c/pycppstd@v1.2.0",
-    "pymaths @ git+https://github.com/rob-c/pymaths@v1.0.0",
+    "pymaths @ git+https://github.com/rob-c/pymaths@v2.0.0",
     "pyrandom @ git+https://github.com/rob-c/pyrandom@v1.0.0",
-    "pyrootfile @ git+https://github.com/rob-c/pyrootfile@v1.0.3",
 ]
 
 [project.optional-dependencies]

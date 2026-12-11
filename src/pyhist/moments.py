@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from pycppstd.contraction import fmuladd
+from pymaths.contraction import fmuladd
 
 from .filling import arrays, global_bins, running, total
 

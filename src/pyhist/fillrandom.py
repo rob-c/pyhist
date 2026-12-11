@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from pycppstd.contraction import fmuladd
+from pymaths.contraction import fmuladd
 
 from . import errors as _errors
 from .filling import add_to_cells
