@@ -14,31 +14,49 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import numpy as np
+
+from .polycells import Grid, cells_of, inside
 
 __all__ = ["PolyBins", "inside"]
 
 #: The regions round a histogram's range, and the one within it outside every bin.
 REGIONS = 9
+#: The cells of the search grid, until ``ChangePartition``: those ROOT's constructor makes.
+CELLS = (25, 25)
 
 
-def inside(xs: Any, ys: Any, x: float, y: float) -> bool:
-    """``TMath::IsInside``: whether ``(x, y)`` is inside the polygon, by crossings."""
-    odd = False
-    j = len(xs) - 1
-    for i in range(len(xs)):
-        if (ys[i] < y <= ys[j]) or (ys[j] < y <= ys[i]):
-            if xs[i] + (y - ys[i]) / (ys[j] - ys[i]) * (xs[j] - xs[i]) < x:
+class _Outline:
+    """One polygon, its edges sorted into bands of ``y``: :func:`inside`, for many points.
+
+    A country's outline has hundreds of edges and a point's line crosses two or three of
+    them; only the edges of the point's band can be crossed, and the count is the same.
+    """
+
+    def __init__(self, xs: Sequence[float], ys: Sequence[float]) -> None:
+        self.low, self.count = min(ys), max(1, len(xs) // 4)
+        self.scale = self.count / ((max(ys) - self.low) or 1.0)
+        self.bands: list[list[tuple[float, float, float, float]]] = [[] for _ in range(self.count)]
+        j = len(xs) - 1
+        for i in range(len(xs)):
+            ends = sorted((self._band(ys[i]), self._band(ys[j])))
+            for band in range(ends[0], ends[1] + 1):
+                self.bands[band].append((xs[i], ys[i], xs[j], ys[j]))
+            j = i
+
+    def _band(self, y: float) -> int:
+        return min(max(int((y - self.low) * self.scale), 0), self.count - 1)
+
+    def holds(self, x: float, y: float) -> bool:
+        """``TMath::IsInside`` of a point, by the crossings of its band's edges."""
+        odd = False
+        for xi, yi, xj, yj in self.bands[self._band(y)]:
+            if ((yi < y <= yj) or (yj < y <= yi)) and xi + (y - yi) / (yj - yi) * (xj - xi) < x:
                 odd = not odd
-        j = i
-    return odd
-
-
-def _cell(value: float, origin: float, span: float, steps: int) -> int:
-    """Which cell of the search grid along one axis ``value`` falls in, clamped to it."""
-    return min(max(int((value - origin) / span * steps), 0), steps - 1)
+        return odd
 
 
 class PolyBins:
@@ -66,7 +84,11 @@ class PolyBins:
         self._table: dict[tuple[int, int], tuple[int, ...]] | None = None
         #: The bins' boxes as plain tuples, for the fill that rejects a candidate with them.
         self._boxed: list[tuple[float, float, float, float]] = []
-        #: ``x0, y0, 1/stepx, 1/stepy, ncellsx, ncellsy``, built with the table by :meth:`grid`.
+        #: The bins' polygons with their edges sorted, built with the table by :meth:`grid`.
+        self._outlines: list[list[_Outline]] = []
+        #: ``fCellX, fCellY``: how many cells the search grid has along each axis.
+        self.steps = CELLS
+        #: ``x0, y0, stepx, stepy, ncellsx, ncellsy``, built with the table by :meth:`grid`.
         self._fast: tuple[float, float, float, float, int, int] = (0.0, 0.0, 1.0, 1.0, 1, 1)
 
     def copy(self) -> PolyBins:
@@ -76,6 +98,7 @@ class PolyBins:
         made.boxes, made.contents = self.boxes.copy(), self.contents.copy()
         made.overflow, made.sums = self.overflow.copy(), list(self.sums)
         made.squares = None if self.squares is None else self.squares.copy()
+        made.steps = self.steps
         return made
     def add(self, polygons: Sequence[tuple[Any, Any]]) -> int:
         """A bin of these polygons - each ``(xs, ys)`` - and its number, from 1."""
@@ -143,8 +166,8 @@ class PolyBins:
             return row + column
         table = self._table if self._table is not None else self.grid()
         ox, oy, sx, sy, nx, ny = self._fast
-        key = (min(max(int((x - ox) * sx), 0), nx - 1),
-               min(max(int((y - oy) * sy), 0), ny - 1))  # fmt: skip
+        key = (min(max(int((x - ox) / sx), 0), nx - 1),
+               min(max(int((y - oy) / sy), 0), ny - 1))  # fmt: skip
         return self._first(table.get(key, ()), x, y)
 
     def _first(self, candidates: Sequence[int], x: float, y: float) -> int:
@@ -158,40 +181,44 @@ class PolyBins:
         for index in candidates:
             box = boxes[index]
             if box[0] <= x <= box[1] and box[2] <= y <= box[3]:
-                for px, py in self.polygons[index]:
-                    if inside(px, py, x, y):
-                        return index + 1
+                if self._holds(index, x, y):
+                    return index + 1
         return -5
 
-    def grid(self) -> dict[tuple[int, int], tuple[int, ...]]:
-        """Which bins a point in each cell might be in, built once and kept.
+    def partition(self, nx: int, ny: int) -> None:
+        """``ChangePartition``: how many cells the search grid has along each axis."""
+        self.steps, self._table = (max(1, int(nx)), max(1, int(ny))), None
 
-        A fill asks which bin holds a point, and a program asks it a million times
-        over; testing every bin's box each time is ten times the cost of looking the
-        cell up, so the bins are dealt into a grid about one bin to a cell.
+    def grid(self) -> dict[tuple[int, int], tuple[int, ...]]:
+        """Which bins each cell lists, built once and kept: ROOT's partition, bin by bin.
+
+        A fill asks which bin holds a point, and a program asks it a million times over, so it
+        looks only at the bins :mod:`pyhist.polycells` lists in the point's own cell.
         """
         if self._table is None:
-            side = max(1, math.isqrt(max(1, len(self.polygons))))
-            self._fast = (self.xrange[0], self.yrange[0],
-                          side / ((self.xrange[1] - self.xrange[0]) or 1.0),
-                          side / ((self.yrange[1] - self.yrange[0]) or 1.0),
-                          side, side)  # fmt: skip
-            self.steps = (side, side)
             self._boxed = [tuple(box) for box in self.boxes.tolist()]
-            found: dict[tuple[int, int], list[int]] = {}
-            for index, box in enumerate(self.boxes.tolist()):
-                for key in self._covered(box):
-                    found.setdefault(key, []).append(index)
-            self._table = {key: tuple(value) for key, value in found.items()}
+            self._outlines = [[_Outline(x, y) for x, y in one] for one in self.polygons]
+            self._table = self._dealt(self._cells())
         return self._table
 
-    def _covered(self, box: Sequence[float]) -> list[tuple[int, int]]:
-        """Every cell of the grid one bin's box overlaps, in add order."""
-        x0 = _cell(box[0], self.xrange[0], (self.xrange[1] - self.xrange[0]) or 1.0, self.steps[0])
-        x1 = _cell(box[1], self.xrange[0], (self.xrange[1] - self.xrange[0]) or 1.0, self.steps[0])
-        y0 = _cell(box[2], self.yrange[0], (self.yrange[1] - self.yrange[0]) or 1.0, self.steps[1])
-        y1 = _cell(box[3], self.yrange[0], (self.yrange[1] - self.yrange[0]) or 1.0, self.steps[1])
-        return [(ix, iy) for ix in range(x0, x1 + 1) for iy in range(y0, y1 + 1)]
+    def _cells(self) -> Grid:
+        """The grid's cells over the axes, which :meth:`find` then looks points up in."""
+        nx, ny = self.steps
+        dx = (self.xrange[1] - self.xrange[0]) / nx or 1.0
+        dy = (self.yrange[1] - self.yrange[0]) / ny or 1.0
+        self._fast = (self.xrange[0], self.yrange[0], dx, dy, nx, ny)
+        return nx, ny, self.xrange[0], self.yrange[0], dx, dy
+
+    def _dealt(self, cells: Grid) -> dict[tuple[int, int], tuple[int, ...]]:
+        """Each cell's bins, in the order they were added."""
+        found: dict[tuple[int, int], list[int]] = {}
+        for index, box in enumerate(self._boxed):
+            for key in cells_of(self.polygons[index], box, cells, partial(self._holds, index)):
+                found.setdefault(key, []).append(index)
+        return {key: tuple(value) for key, value in found.items()}
+
+    def _holds(self, index: int, x: float, y: float) -> bool:
+        return any(outline.holds(x, y) for outline in self._outlines[index])
 
     def moments(self, w: float, x: float, y: float) -> None:
         """One fill's moments: the weight, its square, and x's and y's, which only a fill
