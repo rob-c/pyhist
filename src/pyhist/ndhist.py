@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from pymaths.contraction import fmuladd
 
+from .booking import even_edge
 from .fillrandom import AXIS_RANGE
 
 __all__ = [
@@ -149,7 +150,7 @@ def low_edge(row: dict[str, Any], bin: int) -> float:
     edges, nbins = row["fXbins"], int(row["fNbins"])
     if len(edges) and 1 <= bin <= nbins + 1:
         return float(edges[bin - 1])
-    return float(row["fXmin"] + (bin - 1) * ((row["fXmax"] - row["fXmin"]) / nbins))
+    return even_edge(nbins, row["fXmin"], row["fXmax"], bin - 1)
 
 
 def up_edge(row: dict[str, Any], bin: int) -> float:
@@ -157,7 +158,7 @@ def up_edge(row: dict[str, Any], bin: int) -> float:
     edges, nbins = row["fXbins"], int(row["fNbins"])
     if len(edges) and 1 <= bin <= nbins:
         return float(edges[bin])
-    return float(row["fXmin"] + bin * ((row["fXmax"] - row["fXmin"]) / nbins))
+    return even_edge(nbins, row["fXmin"], row["fXmax"], bin)
 
 
 def ranged(row: dict[str, Any]) -> bool:

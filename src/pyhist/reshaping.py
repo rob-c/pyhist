@@ -19,7 +19,7 @@ import numpy as np
 
 from . import errors as _errors
 from .arithmetic import copied, put_statistics, reset_statistics
-from .booking import Binning, axis_members, binning
+from .booking import Binning, axis_members, binning, even_edge
 from .filling import running, store_cells
 from .fillrandom import bin_edges
 from .moments import effective_entries, statistics
@@ -93,7 +93,7 @@ def _low_edge(axis: Axis, bin: int) -> float:
     """``TAxis::GetBinLowEdge``, which works an edge past the last one out as if even."""
     if not axis.even and 0 < bin <= axis.nbins:
         return float(axis.edges()[bin - 1])
-    return axis.low + (bin - 1) * ((axis.high - axis.low) / axis.nbins)
+    return even_edge(axis.nbins, axis.low, axis.high, bin - 1)
 
 
 def _subset(axis: Axis, edges: Any) -> Binning:
@@ -385,7 +385,7 @@ def projection(
     }
     windows = {axis: found for axis in kept if (found := _window(histogram, axis)) is not None}
     sums, squares = _taken(histogram, kept, cuts, windows, original)
-    made = _projected(histogram, kept, axes, name, {} if original else windows)
+    made = _projected(histogram, kept, axes, name, None if original else windows)
     weighted = errors or histogram._sumw2() is not None
     _finish(made, sums.ravel(order="F"), squares.ravel(order="F"), weighted)
     total = running(0.0, sums.ravel())
@@ -442,14 +442,19 @@ def _projected(
     kept: list[int],
     axes: str,
     name: str | None,
-    windows: dict[int, tuple[int, int]],
+    windows: dict[int, tuple[int, int]] | None,
 ) -> Histogram:
-    """The empty ``TH1D`` or ``TH2D`` a projection fills, binned as the kept axes are - or,
-    for an axis in ``windows``, as the bins of its window are."""
+    """The empty ``TH1D`` or ``TH2D`` a projection fills: on the kept axes as they are when
+    there are no ``windows``, else on the bins of each one's window, or on all it has."""
     from .hist import Histogram
 
     suffix = f"_p{axes}" if len(histogram.axes) == 2 else f"_{axes}"
-    specs = [_spec(histogram.axes[axis], windows.get(axis)) for axis in kept]
+    specs = [
+        _whole(histogram.axes[axis])
+        if windows is None
+        else _spec(histogram.axes[axis], windows.get(axis))
+        for axis in kept
+    ]
     labels = [histogram.axes[axis].title for axis in kept]
     made = Histogram.book(
         name or histogram.name + suffix, *specs, title=histogram.title, labels=labels
@@ -483,15 +488,19 @@ def _keep_labels(
             core[f"f{'XYZ'[position]}axis"]["_labels"] = labels
 
 
-def _spec(axis: Axis, window: tuple[int, int] | None = None) -> Any:
-    """How a kept axis is booked again: as it is, or over the bins of its window alone.
+def _whole(axis: Axis) -> Any:
+    """A kept axis booked again as it is, between its own limits: ROOT's option ``o``."""
+    return (axis.nbins, axis.low, axis.high) if axis.even else axis.edges()
 
-    The window's ends are ``GetBinLowEdge`` of its first bin and ``GetBinUpEdge`` of its
-    last, which is where ROOT's ``DoProject1D`` takes them from.
+
+def _spec(axis: Axis, window: tuple[int, int] | None = None) -> Any:
+    """How a kept axis is booked again: over the bins of its window, or over all of them.
+
+    The ends are ``GetBinLowEdge`` of the first bin and ``GetBinUpEdge`` of the last, which is
+    where ROOT's ``DoProjection``, ``DoProfile`` and ``DoProject1D`` take them from even with
+    no range set: the new axis' limit can then be a bit away from the old one's.
     """
-    if window is None:
-        return (axis.nbins, axis.low, axis.high) if axis.even else axis.edges()
-    first, last = window
+    first, last = window or (1, axis.nbins)
     if not axis.even:
         return axis.edges()[first - 1 : last + 1]
     low, up, _width = bin_edges(axis, [first, last])

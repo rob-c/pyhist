@@ -17,6 +17,7 @@ from pyhist import (
     SparseHistogram,
     chi2_test,
     kolmogorov_test,
+    ndhist,
     use_error_types,
 )
 
@@ -138,3 +139,49 @@ def test_the_ends_of_an_even_axis_are_the_ends_it_was_given():
     edges = pyhist.Histogram.book("h", (7, 0.1, 0.93)).axes[0].edges()
     assert (edges[0], edges[-1]) == (0.1, 0.93)
     assert np.diff(edges) == pytest.approx(0.83 / 7)
+
+
+@pytest.mark.parametrize("fuses", [True, False])
+@pytest.mark.parametrize("nbins", [3, 4, 7, 50, 100])
+def test_edges_given_are_the_edges_kept_whether_the_machine_fuses_or_not(
+    monkeypatch, fuses, nbins
+):
+    # NumPy multiplies and adds in two roundings, so on a machine that fuses its even edges may
+    # be a bit away from ROOT's: the axis must then keep them, not say them from its two ends.
+    monkeypatch.setattr(contraction, "CONTRACTS", fuses)
+    given = np.histogram(np.random.default_rng(nbins).normal(size=50), bins=nbins)
+    assert Histogram.of(given).edges().tolist() == given[1].tolist()
+
+
+@pytest.mark.parametrize("fuses", [True, False])
+def test_roots_own_even_edges_are_kept_as_a_count_and_two_ends(monkeypatch, fuses):
+    monkeypatch.setattr(contraction, "CONTRACTS", fuses)
+    booked = Histogram.book("h", (50, -5.0, 5.0)).axes[0]
+    made = Histogram.new("copy", booked.edges(), np.ones(50)).axes[0]
+    assert booked.even and made.even and made.edges()[-1] == 5.0
+
+
+#: Where ROOT 6.40.04's 50 bins from -5 to 5 end when the end is worked out from the bins, on a
+#: machine that fuses and on one that does not; the axis' own limit is 5 on both.
+WORKED_OUT = {True: 5.000000000000001, False: 5.0}
+
+
+@pytest.mark.parametrize("fuses", [True, False])
+def test_a_projection_ends_where_its_last_bin_does_unless_the_axis_is_kept(monkeypatch, fuses):
+    monkeypatch.setattr(contraction, "CONTRACTS", fuses)
+    axis = (50, -5.0, 5.0)
+    flat, deep = Histogram.book("h2", axis, axis), Histogram.book("h3", axis, axis, axis)
+    made = [flat.projection("x"), flat.profile_x(), deep.projection("z"), deep.projection("xy")]
+    assert [one.axes[0].high for one in made] == [WORKED_OUT[fuses]] * 4
+    assert flat.projection("x", original=True).axes[0].high == 5.0
+
+
+@pytest.mark.parametrize("fuses", [True, False])
+def test_quantiles_and_many_dimensional_axes_have_the_edges_worked_out(monkeypatch, fuses):
+    monkeypatch.setattr(contraction, "CONTRACTS", fuses)
+    made = Histogram.book("h", (60, -5.0, 5.0))
+    made.fill([4.75])  # the last bin but one, whose end is where the distribution reaches one
+    assert made.quantiles([1.0])[0] == (4.833333333333333 if fuses else 4.833333333333332)
+    row = ndhist.booked_axis(0, 50, -5.0, 5.0)
+    assert ndhist.up_edge(row, 50) == WORKED_OUT[fuses]
+    assert ndhist.low_edge(row, 1) == -5.0

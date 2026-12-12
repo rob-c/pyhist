@@ -22,7 +22,7 @@ from pymaths.contraction import fmuladd
 from . import arithmetic, compare, distribution, filling, fillrandom, moments, reshaping, slicing
 from . import errors as _errors
 from ._arrays import ARRAYS
-from .booking import AXIS_STYLE, FILL, LINE, MARKER, histogram_members
+from .booking import AXIS_STYLE, FILL, LINE, MARKER, even_edges, histogram_members
 from .booking import axis_members as _axis
 from .display import Displayed
 from .draw import bar, missing_picture, shade
@@ -149,8 +149,7 @@ class Axis:
         """
         if len(self._edges) == self.nbins + 1:
             return np.array(self._edges, dtype=np.float64)
-        width = (self.high - self.low) / self.nbins
-        return np.append(fmuladd(np.arange(float(self.nbins)), width, self.low), self.high)
+        return even_edges(self.nbins, self.low, self.high)
 
     @property
     def even(self) -> bool:
@@ -1233,10 +1232,8 @@ def _squares(errors: Any, variances: Any, shape: tuple[int, ...]) -> np.ndarray[
 
 
 def _stored(edges: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """The edges an axis keeps: none when they are even, since the ends say them."""
-    nbins = len(edges) - 1
-    width = (edges[-1] - edges[0]) / nbins
-    even = np.append(edges[0] + width * np.arange(nbins), edges[-1])
+    """The edges an axis keeps: none when its ends say them all, to the last bit."""
+    even = even_edges(len(edges) - 1, float(edges[0]), float(edges[-1]))
     return np.zeros(0) if np.array_equal(edges, even) else edges
 
 
