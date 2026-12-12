@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 import numpy as np
+from pymaths.contraction import fmuladd
 
 __all__ = [
     "AXIS_STYLE",
@@ -136,6 +137,26 @@ def _even(nbins: int, low: float, high: float) -> Binning:
             f"one, and both finite"
         )
     return Binning(nbins, low, high, np.zeros(0))
+
+
+def even_edge(nbins: int, low: float, high: float, bin: int) -> float:
+    """Where ``bin`` of an evenly binned axis ends, as ``TAxis::GetBinUpEdge`` works it out.
+
+    The last bin's is worked out too, not read from the axis: 50 bins from -5 to 5 end at
+    5.000000000000001 where ROOT's compiler fuses, though the axis' own limit is 5.
+    """
+    return float(fmuladd(float(bin), (high - low) / nbins, low))
+
+
+def even_edges(nbins: int, low: float, high: float) -> np.ndarray[Any, Any]:
+    """The edges of an evenly binned axis: a width at a time from its low end, then its high end.
+
+    The inner ones are multiplied and added in one rounding where ROOT's compiler fuses the two.
+    Whatever asks whether edges are even must ask it of these, or an axis would be thought to
+    say edges that it gives back a bit away.
+    """
+    width = (high - low) / nbins
+    return np.append(fmuladd(np.arange(float(nbins)), width, low), high)
 
 
 def split_title(title: str) -> tuple[str, list[str]]:
