@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from pymaths import contraction
 
 import pyhist
 from pyhist import (
@@ -116,3 +117,24 @@ def test_statistical_comparison_and_error_seam() -> None:
             raise pyhist.errors.format_error("bad")
     finally:
         use_error_types(format_error_type=FormatError)
+
+
+#: ROOT 6.40.04's centres of seven bins from 0.1 to 0.93, on a machine that fuses and one that
+#: does not: the third, the seventh and the one past the end differ in their last bit.
+CENTRES = [0.04071428571428572, 0.1592857142857143, None, 0.39642857142857146, 0.515]
+CENTRES += [0.6335714285714286, None, 0.8707142857142858, None]
+FUSED = {2: 0.27785714285714286, 6: 0.7521428571428572, 8: 0.9892857142857143}
+APART = {2: 0.2778571428571429, 6: 0.7521428571428571, 8: 0.9892857142857143}
+
+
+@pytest.mark.parametrize(("fuses", "last_bits"), [(True, FUSED), (False, APART)])
+def test_centres_are_rounded_once_where_the_machine_fuses(monkeypatch, fuses, last_bits):
+    monkeypatch.setattr(contraction, "CONTRACTS", fuses)
+    expected = [last_bits.get(i, centre) for i, centre in enumerate(CENTRES)]
+    assert pyhist.Histogram.book("h", (7, 0.1, 0.93)).axes[0].root_centers().tolist() == expected
+
+
+def test_the_ends_of_an_even_axis_are_the_ends_it_was_given():
+    edges = pyhist.Histogram.book("h", (7, 0.1, 0.93)).axes[0].edges()
+    assert (edges[0], edges[-1]) == (0.1, 0.93)
+    assert np.diff(edges) == pytest.approx(0.83 / 7)
