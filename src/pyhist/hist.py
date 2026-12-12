@@ -22,7 +22,7 @@ from pymaths.contraction import fmuladd
 from . import arithmetic, compare, distribution, filling, fillrandom, moments, reshaping, slicing
 from . import errors as _errors
 from ._arrays import ARRAYS
-from .booking import AXIS_STYLE, FILL, LINE, MARKER, even_edges, histogram_members
+from .booking import AXIS_STYLE, FILL, LINE, MARKER, even_bins, even_edges, histogram_members
 from .booking import axis_members as _axis
 from .display import Displayed
 from .draw import bar, missing_picture, shade
@@ -64,13 +64,22 @@ class Axis:
         self.name: str = named["fName"]
         #: The label the axis is drawn with, which is where units usually are.
         self.title: str = named["fTitle"]
+        self._row = row
+        self.reread()
+
+    def reread(self) -> None:
+        """Take the binning from the axis' row again, which is where ROOT's ``TAxis`` keeps it.
+
+        It is held here as attributes because every fill asks for it, so whoever writes a new
+        one into the row - ``TAxis::SetLimits`` - says so, and the next fill is by that one.
+        """
+        row = self._row
         #: How many bins there are, not counting the two for what fell off.
         self.nbins: int = row["fNbins"]
         #: The low end of the first bin, and the high end of the last.
         self.low: float = row["fXmin"]
         self.high: float = row["fXmax"]
         self._edges = row["fXbins"]
-        self._row = row
 
     @property
     def labels(self) -> dict[int, str]:
@@ -160,18 +169,18 @@ class Axis:
         """ROOT's bin number for each ``x``, as ``TAxis::FindBin`` gives it.
 
         Zero is the underflow and ``nbins + 1`` the overflow, which takes the
-        upper edge of the last bin and a NaN too. An even axis works the bin
-        out as ROOT does, ``1 + int(nbins * (x - low) / (high - low))``, which
-        is not always the bin a search of the edges would find a hair from an
-        edge; an uneven one searches its edges, as ROOT does.
+        upper edge of the last bin and a NaN too. An even axis divides and
+        then asks the edges either side (:func:`~.booking.even_bins`); an
+        uneven one searches its edges, as ROOT does.
         """
         x = np.asarray(x, dtype=np.float64)
+        inside = (x >= self.low) & (x < self.high)
+        if self.even and x.ndim == 1 and inside.all():  # as most fills are: nothing to set apart
+            return np.asarray(even_bins(self.nbins, self.low, self.high, x))
         found = np.full(x.shape, self.nbins + 1, dtype=np.int64)
         found[x < self.low] = 0
-        inside = (x >= self.low) & (x < self.high)
         if self.even:
-            step = self.nbins * (x[inside] - self.low) / (self.high - self.low)
-            found[inside] = 1 + step.astype(np.int64)
+            found[inside] = even_bins(self.nbins, self.low, self.high, x[inside])
         else:
             found[inside] = np.searchsorted(self.edges(), x[inside], side="right")
         return found
@@ -209,13 +218,13 @@ class Axis:
         return np.concatenate((widths[:1], widths, widths[-1:]))
 
     def centers(self) -> np.ndarray[Any, Any]:
-        """The middle of each bin, which is what a point is usually drawn at."""
-        edges = self.edges()
-        return (edges[:-1] + edges[1:]) / 2
+        """The middle of each bin, which is what a point is usually drawn at: where
+        ``TAxis::GetBinCenter`` says it is, so a graph made of a histogram has ROOT's points."""
+        return self.root_centers()[1:-1]
 
     def widths(self) -> np.ndarray[Any, Any]:
-        """How wide each bin is, which a density divides by."""
-        return np.diff(self.edges())
+        """How wide each bin is, which a density divides by: ``TAxis::GetBinWidth``'s."""
+        return self.root_widths()[1:-1]
 
     def __repr__(self) -> str:
         return f"<Axis {self.name!r} of {self.nbins} bins from {self.low:g} to {self.high:g}>"
@@ -674,8 +683,15 @@ class Histogram(Displayed):
         """
         weights = self._flat_inner(self.values(flow=True).astype(np.float64))
         errors = self._flat_inner(self.errors(flow=True))
-        terms = dict(filling.axis_terms(weights, self._centre_grid()))
+        centres = self._centre_grid()
+        terms = dict(filling.axis_terms(weights, centres))
         terms["fTsumw2"] = (errors, errors)
+        if len(centres) == 2:
+            # TH2::GetStats keeps ``w * x`` and ``w * y`` to use again, so each is rounded
+            # before it is added, and it adds the squared errors rather than square errors.
+            terms["fTsumw2"] = (self._flat_inner(self._shaped(self._variance_cells(), True)), None)
+            for letter, centre in zip("xy", centres, strict=True):
+                terms[f"fTsumw{letter}"] = (weights * centre, None)
         return terms
 
     def _bin_errors(self) -> np.ndarray[Any, Any]:
@@ -836,6 +852,14 @@ class Histogram(Displayed):
     def std(self, axis: int = 0) -> float:
         """``GetStdDev``: the standard deviation of what was filled along one axis."""
         return moments.std(self, axis)
+
+    def covariance(self, one: int = 0, other: int = 1) -> float:
+        """``GetCovariance``: how two axes of what was filled vary together, x being 0."""
+        return moments.covariance(self, one, other)
+
+    def correlation(self, one: int = 0, other: int = 1) -> float:
+        """``GetCorrelationFactor``: the covariance of two axes over the spread of each."""
+        return moments.correlation(self, one, other)
 
     def mean_error(self, axis: int = 0) -> float:
         """``GetMeanError``: the standard deviation over the root of the effective entries."""
