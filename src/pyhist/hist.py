@@ -17,6 +17,7 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 import numpy as np
+from pymaths.contraction import fmuladd
 
 from . import arithmetic, compare, distribution, filling, fillrandom, moments, reshaping, slicing
 from . import errors as _errors
@@ -143,12 +144,13 @@ class Axis:
         An axis binned unevenly keeps every edge; an evenly binned one keeps
         none of them, because the two ends and the count say where they are.
         The inner edges are worked out the way ROOT works them out, one width
-        at a time from the low end, so they are the same doubles ROOT has.
+        at a time from the low end and multiplied and added in one rounding
+        where its compiler fuses the two, so they are the same doubles ROOT has.
         """
         if len(self._edges) == self.nbins + 1:
             return np.array(self._edges, dtype=np.float64)
         width = (self.high - self.low) / self.nbins
-        return np.append(self.low + width * np.arange(self.nbins), self.high)
+        return np.append(fmuladd(np.arange(float(self.nbins)), width, self.low), self.high)
 
     @property
     def even(self) -> bool:
@@ -188,15 +190,16 @@ class Axis:
 
         The statistics ROOT works out from bins are worked out from these, so
         they are ROOT's doubles: ``low + (bin - 0.5) * width`` on an even
-        axis, as ROOT 6.40's ``TAxis::GetBinCenter`` multiplies it out, and
+        axis, as ROOT 6.40's ``TAxis::GetBinCenter`` multiplies it out - and
+        fuses it, where its compiler does - and
         the low edge plus half the width on an uneven one - but for the flow
         bins, which take the even formula whatever the axis.
         """
         width = (self.high - self.low) / self.nbins
-        found = self.low + (np.arange(self.nbins + 2) - 0.5) * width
+        found = fmuladd(np.arange(self.nbins + 2) - 0.5, width, self.low)
         if not self.even:
             edges = self.edges()
-            found[1:-1] = edges[:-1] + 0.5 * (edges[1:] - edges[:-1])
+            found[1:-1] = fmuladd(edges[1:] - edges[:-1], 0.5, edges[:-1])
         return found
 
     def root_widths(self) -> np.ndarray[Any, Any]:
