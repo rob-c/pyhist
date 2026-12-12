@@ -17,13 +17,14 @@ offered for profiles, and the rest refuses them.
 from __future__ import annotations
 
 import copy as _copy
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
+from pymaths.contraction import fmuladd
 
 from . import errors as _errors
-from .filling import add_to_cells, store_cells
+from .filling import add_to_cells, running, store_cells
 from .moments import integral, statistics
 
 if TYPE_CHECKING:  # pragma: no cover - for the type checker, not for running
@@ -33,13 +34,16 @@ if TYPE_CHECKING:  # pragma: no cover - for the type checker, not for running
 
 __all__ = [
     "add",
+    "combine",
     "compatible",
     "copied",
     "divide",
     "merge",
     "multiply",
     "normalized",
+    "product_of",
     "put_statistics",
+    "quotient_of",
     "reset",
     "reset_statistics",
     "scale",
@@ -111,11 +115,11 @@ def reset_statistics(histogram: Histogram) -> None:
 
 def _entries_of_every_bin(histogram: Histogram) -> float:
     """The entries ``ResetStats`` works out: every bin's weight, or their effective number."""
-    total = float(histogram.values(flow=True).astype(np.float64).sum())
+    summed = running(0.0, histogram.values(flow=True).ravel(order="F"))
     if not len(histogram._core["fSumw2"]):
-        return total
-    squares = float(np.sum(histogram.variances(flow=True), dtype=np.float64))
-    return total * total / squares if squares > 0 else total
+        return summed
+    spread = running(0.0, histogram.variances(flow=True).ravel(order="F"))
+    return summed * summed / spread if spread > 0 else summed
 
 
 def _forget_limits(histogram: Histogram) -> None:
@@ -129,40 +133,83 @@ def _sum_of_weights(histogram: Histogram) -> float:
 def add(histogram: Histogram, other: Histogram, factor: float) -> None:
     """``TH1::Add(other, factor)``: this plus ``factor`` times ``other``, in place.
 
-    The errors add in quadrature. With a factor of zero or more the running
-    sums add too, weighted as the bins are; a negative factor - a subtraction
-    - could leave them describing a negative variance, and ROOT rebuilds them
+    The errors add in quadrature, and any factor but one starts them being kept. With a factor
+    of zero or more the running sums add too, weighted as the bins are; a negative factor - a
+    subtraction - could leave them describing a negative variance, and ROOT rebuilds them
     from the bins instead, as this does.
+
+    ``other`` is taken at its normalisation, if it was given one with ``SetNormFactor``, as
+    ROOT takes it.
     """
     _counting(histogram, other)
     compatible(histogram, other)
-    entries = abs(histogram.entries + factor * other.entries)
+    _keep_squares(histogram, factor != 1.0, other)
+    entries = histogram.entries + other.entries
     mine, theirs = statistics(histogram), statistics(other)
-    _add_cells(histogram, other, factor)
-    if factor < 0:
-        reset_statistics(histogram)
-        return
-    weights = [factor * factor if at == 1 else factor for at in range(len(mine))]
-    put_statistics(histogram, [a + w * b for a, w, b in zip(mine, weights, theirs, strict=False)])
-    histogram._core["fEntries"] = entries
-
-
-def _add_cells(histogram: Histogram, other: Histogram, factor: float) -> None:
-    """The bins and squares of ``TH1::Add``: ``other``'s, weighted, added to this one's.
-
-    ``other`` is taken at its normalisation, if it was given one with
-    ``SetNormFactor``, as ROOT takes it.
-    """
-    if histogram._sumw2() is None and other._sumw2() is not None:
-        histogram._ensure_sumw2()
     _forget_limits(histogram)
     norm = float(other._core["fNormFactor"])
     scaled = norm / _sum_of_weights(other) if norm != 0 else 1.0
+    spread = other._variance_cells()
     add_to_cells(histogram._cells(), factor * scaled * other._bins.astype(np.float64))
     squares = histogram._sumw2()
     if squares is not None:
-        error = scaled * other._bin_errors()
-        squares += factor * factor * error * error
+        squares[:] = fmuladd(factor * factor * (scaled * scaled), spread, squares)
+    if factor < 0:
+        reset_statistics(histogram)
+        return
+    found = [
+        fmuladd(factor * factor if at == 1 else factor, b, a)
+        for at, (a, b) in enumerate(zip(mine, theirs, strict=False))
+    ]
+    put_statistics(histogram, found)
+    _count_entries(histogram, entries, factor == 1.0)
+
+
+def combine(histogram: Histogram, one: Histogram, other: Histogram, c1: float, c2: float) -> None:
+    """``TH1::Add(one, other, c1, c2)``: this becomes ``c1`` of one plus ``c2`` of the other.
+
+    Either of them may be this one. The running sums add unless one is taken from the other.
+    """
+    _counting(histogram, one, other)
+    compatible(histogram, one)
+    compatible(one, other)
+    _keep_squares(histogram, (c1, c2) != (1.0, 1.0), one, other)
+    entries = abs(fmuladd(c1, one.entries, c2 * other.entries))
+    mine, theirs = statistics(one), statistics(other)
+    first, second = one._variance_cells(), other._variance_cells()
+    _forget_limits(histogram)
+    values = fmuladd(c1, one._bins.astype(np.float64), c2 * other._bins.astype(np.float64))
+    store_cells(histogram._cells(), values)
+    squares = histogram._sumw2()
+    if squares is not None:
+        squares[:] = fmuladd(c1 * c1, first, c2 * c2 * second)
+    if c1 * c2 < 0:
+        reset_statistics(histogram)
+        return
+    found = [
+        fmuladd(c1 * c1, a, c2 * c2 * b) if at == 1 else fmuladd(c1, a, c2 * b)
+        for at, (a, b) in enumerate(zip(mine, theirs, strict=False))
+    ]
+    put_statistics(histogram, found)
+    _count_entries(histogram, entries, (c1, c2) == (1.0, 1.0))
+
+
+def _keep_squares(histogram: Histogram, always: bool, *others: Histogram) -> None:
+    """``Sumw2`` where the errors can no longer be read off the bins: whatever is done to them
+    asks for it ``always``, or one of those it is done with keeps its own."""
+    if histogram._sumw2() is None and (always or any(h._sumw2() is not None for h in others)):
+        histogram._ensure_sumw2()
+
+
+def _count_entries(histogram: Histogram, entries: float, simple: bool) -> None:
+    """The entries after an addition: both histograms' added up for a ``simple`` one, and
+    otherwise how many unweighted ones the errors are worth - left alone where they are nil."""
+    if simple:
+        histogram._core["fEntries"] = entries
+        return
+    squares = histogram._sumw2()
+    if squares is not None and running(0.0, squares) > 0:
+        histogram._core["fEntries"] = _entries_of_every_bin(histogram)
 
 
 def scale(histogram: Histogram, factor: float, width: bool) -> None:
@@ -217,15 +264,24 @@ def multiply(histogram: Histogram, other: Histogram) -> None:
     The relative errors add in quadrature; the running sums are made again
     from the bins, since a product of histograms has no fills behind it.
     """
-    _counting(histogram, other)
-    compatible(histogram, other)
-    if histogram._sumw2() is None and other._sumw2() is not None:
-        histogram._ensure_sumw2()
-    mine, theirs = histogram._bins.astype(np.float64), other._bins.astype(np.float64)
+    product_of(histogram, histogram, other, 1.0, 1.0)
+
+
+def product_of(
+    histogram: Histogram, one: Histogram, other: Histogram, c1: float, c2: float
+) -> None:
+    """``TH1::Multiply(one, other, c1, c2)``: this becomes ``(c1 * one) * (c2 * other)``."""
+    _counting(histogram, one, other)
+    compatible(histogram, one)
+    compatible(one, other)
+    _keep_squares(histogram, False, one, other)
+    mine, theirs = one._bins.astype(np.float64), other._bins.astype(np.float64)
+    first, second = one._variance_cells(), other._variance_cells()
     squares = histogram._sumw2()
     if squares is not None:
-        squares[:] = squares * theirs * theirs + other._variance_cells() * mine * mine
-    store_cells(histogram._cells(), mine * theirs)
+        summed = fmuladd(first * theirs, theirs, second * mine * mine)
+        squares[:] = c1 * c1 * (c2 * c2) * summed
+    store_cells(histogram._cells(), c1 * mine * c2 * theirs)
     _forget_limits(histogram)
     reset_statistics(histogram)
 
@@ -239,32 +295,64 @@ def divide(histogram: Histogram, other: Histogram, binomial: bool) -> None:
     is the binomial one, zero where every one passed; the entries become
     ``other``'s, as ROOT has them.
     """
-    _counting(histogram, other)
-    compatible(histogram, other)
-    if histogram._sumw2() is None and (binomial or other._sumw2() is not None):
-        histogram._ensure_sumw2()
-    top, bottom = histogram._bins.astype(np.float64), other._bins.astype(np.float64)
-    squares = histogram._sumw2()
-    with np.errstate(all="ignore"):
-        store_cells(histogram._cells(), np.where(bottom != 0, top / bottom, 0.0))
-        if squares is not None:
-            spread = _binomial if binomial else _ratio
-            found = spread(top, bottom, squares, other._variance_cells())
-            squares[:] = np.where(bottom != 0, found, 0.0)
-    _forget_limits(histogram)
-    reset_statistics(histogram)
+    _become_ratio(histogram, histogram, other, _binomial if binomial else _ratio)
     if binomial:
         histogram._core["fEntries"] = other.entries
 
 
+def quotient_of(
+    histogram: Histogram, one: Histogram, other: Histogram, c1: float, c2: float, binomial: bool
+) -> None:
+    """``TH1::Divide(one, other, c1, c2, option)``: this becomes ``c1 * one / (c2 * other)``.
+
+    The factors scale the ratio alone with ``binomial``: its error is of the counts.
+    """
+    entries = other.entries
+
+    def spread(top: Any, bottom: Any, above: Any, below: Any) -> Any:
+        tops, bottoms, c1sq, c2sq = top * top, bottom * bottom, c1 * c1, c2 * c2
+        summed = fmuladd(above, bottoms, below * tops)
+        return c1sq * c2sq * summed / (c2sq * c2sq * bottoms * bottoms)
+
+    _become_ratio(histogram, one, other, _binomial if binomial else spread, c1, c2)
+    if binomial:
+        histogram._core["fEntries"] = entries
+
+
+def _become_ratio(
+    histogram: Histogram,
+    one: Histogram,
+    other: Histogram,
+    spread: Callable[..., Any],
+    c1: float = 1.0,
+    c2: float = 1.0,
+) -> None:
+    """The bins of a ratio, and its squared errors as ``spread`` works them out from both
+    contents and both squared errors."""
+    _counting(histogram, one, other)
+    compatible(histogram, one)
+    compatible(one, other)
+    _keep_squares(histogram, spread is _binomial, one, other)
+    top, bottom = one._bins.astype(np.float64), other._bins.astype(np.float64)
+    above, below = one._variance_cells(), other._variance_cells()
+    squares = histogram._sumw2()
+    with np.errstate(all="ignore"):
+        store_cells(histogram._cells(), np.where(bottom != 0, c1 * top / (c2 * bottom), 0.0))
+        if squares is not None:
+            squares[:] = np.where(bottom != 0, spread(top, bottom, above, below), 0.0)
+    _forget_limits(histogram)
+    reset_statistics(histogram)
+
+
 def _ratio(top: Any, bottom: Any, above: Any, below: Any) -> Any:
     square = bottom * bottom
-    return (above * square + below * top * top) / (square * square)
+    return fmuladd(above, square, below * top * top) / (square * square)
 
 
 def _binomial(top: Any, bottom: Any, above: Any, below: Any) -> Any:
     tops, bottoms = top * top, bottom * bottom
-    found = np.abs(((1.0 - 2.0 * top / bottom) * above + tops * below / bottoms) / bottoms)
+    weight = 1.0 - 2.0 * top / bottom
+    found = np.abs(fmuladd(weight, above, tops * below / bottoms) / bottoms)
     return np.where(top != bottom, found, 0.0)
 
 

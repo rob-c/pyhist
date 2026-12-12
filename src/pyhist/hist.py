@@ -935,6 +935,22 @@ class Histogram(Displayed):
         """``Divide(other)``, in place; ``binomial`` is ROOT's option ``"B"``, for efficiencies."""
         arithmetic.divide(self, other, binomial)
 
+    def become_sum(self, one: Histogram, other: Histogram, c1: float = 1.0,
+                   c2: float = 1.0) -> None:  # fmt: skip
+        """``Add(one, other, c1, c2)``: this becomes ``c1 * one + c2 * other``."""
+        arithmetic.combine(self, one, other, float(c1), float(c2))
+
+    def become_product(self, one: Histogram, other: Histogram, c1: float = 1.0,
+                       c2: float = 1.0) -> None:  # fmt: skip
+        """``Multiply(one, other, c1, c2)``: this becomes ``(c1 * one) * (c2 * other)``."""
+        arithmetic.product_of(self, one, other, float(c1), float(c2))
+
+    def become_ratio(self, one: Histogram, other: Histogram, c1: float = 1.0, c2: float = 1.0,
+                     binomial: bool = False) -> None:  # fmt: skip
+        """``Divide(one, other, c1, c2)``: this becomes ``c1 * one / (c2 * other)``, with the
+        errors of an efficiency for ``binomial``, ROOT's option ``"B"``."""
+        arithmetic.quotient_of(self, one, other, float(c1), float(c2), binomial)
+
     def reset(self) -> None:
         """``Reset``: empty every bin and every sum, keeping the binning."""
         arithmetic.reset(self)

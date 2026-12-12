@@ -295,6 +295,15 @@ class Profile(Histogram):
         )
         self._core["fEntries"] = entries
 
+    def become_sum(self, one: Histogram, other: Histogram, c1: float = 1.0,
+                   c2: float = 1.0) -> None:  # fmt: skip
+        """``TProfile::Add(one, other, c1, c2)``: this becomes the two added as :meth:`add`
+        adds them, though either may be this one."""
+        first, second = one.copy(), other.copy()
+        self.reset()
+        self.add(first, c1)
+        self.add(second, c2)
+
     @classmethod
     def merge(cls, histograms: Any) -> Profile:
         """``TProfile::Merge``, as ``hadd`` does it: every sum each profile keeps, added up."""
