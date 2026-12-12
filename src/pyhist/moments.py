@@ -24,14 +24,17 @@ import numpy as np
 from pymaths.contraction import fmuladd
 
 from .filling import arrays, global_bins, running, total
+from .fillrandom import bin_edges
 
 if TYPE_CHECKING:  # pragma: no cover - for the type checker, not for running
-    from .hist import Histogram
+    from .hist import Axis, Histogram
 
 __all__ = [
     "NAMES",
     "PROFILE_NAMES",
     "central_moment",
+    "correlation",
+    "covariance",
     "effective_entries",
     "extreme",
     "extreme_index",
@@ -117,7 +120,9 @@ def _variance(histogram: Histogram, axis: int) -> float:
         return 0.0
     average = found[at] / found[0]
     # ``stats[axm+1]/stats[0] - x*x``: one multiply-add, fused where ROOT's compiler fuses it.
-    return abs(fmuladd(-average, average, found[at + 1] / found[0]))
+    # ROOT 6.40 takes a difference rounding has put below zero for no spread at all.
+    spread = fmuladd(-average, average, found[at + 1] / found[0])
+    return spread if spread >= 0.0 else 0.0
 
 
 def std(histogram: Histogram, axis: int) -> float:
@@ -143,10 +148,37 @@ def std_error(histogram: Histogram, axis: int) -> float:
     return math.sqrt(variance / (2 * count)) if count > 0 else 0.0
 
 
-def _looped(values: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """Bins in the order ``GetSkewness`` visits them: x outermost, then z, then y."""
-    order = (0, 2, 1)[: values.ndim] if values.ndim == 3 else tuple(range(values.ndim))
-    return np.ascontiguousarray(values.transpose(order)).ravel()
+def covariance(histogram: Histogram, one: int, other: int) -> float:
+    """``GetCovariance`` of two axes, counted from zero, or of an axis and itself, from
+    ``GetStats`` - so of the bins once the running sums have gone, or a range is set.
+
+    ``TH2`` divides by the total weight after each product and ``TH3`` by its square after
+    the last, so the two differ in the last bit; neither has a multiply-add in it.
+    """
+    low, high = sorted((_index(histogram, one), _index(histogram, other)))
+    found = statistics(histogram)
+    weight, x, y = found[0], found[low], found[high]
+    if not weight:
+        return 0.0
+    if len(histogram.axes) == 3:
+        product = x * y / (weight * weight)
+    else:
+        product = x / weight * y / weight
+    if low == high:
+        return abs(found[low + 1] / weight - product)
+    crossed = {(2, 4): 6, (2, 7): 9, (4, 7): 10}[low, high]
+    return found[crossed] / weight - product
+
+
+def correlation(histogram: Histogram, one: int, other: int) -> float:
+    """``GetCorrelationFactor``: the covariance over each spread in turn, one for an axis and
+    itself, and zero when either axis has no spread."""
+    if one == other:
+        return 1.0
+    spreads = std(histogram, one), std(histogram, other)
+    if 0.0 in spreads:
+        return 0.0
+    return covariance(histogram, one, other) / spreads[0] / spreads[1]
 
 
 def central_moment(histogram: Histogram, axis: int, power: int) -> float:
@@ -154,7 +186,8 @@ def central_moment(histogram: Histogram, axis: int, power: int) -> float:
 
     The mean and the spread are the running ones; the sum over the bins is
     of the bin contents at the bin centres, in ROOT's order, and divided as
-    ROOT divides - so a histogram with nothing in it gives NaN, as it does.
+    ROOT divides - so a histogram with nothing in it gives NaN, as it does. With a range set
+    on an axis it is the bins in range that are summed, as the mean and the spread are of them.
     """
     if not 0 <= axis < len(histogram.axes):
         raise ValueError(
@@ -162,19 +195,19 @@ def central_moment(histogram: Histogram, axis: int, power: int) -> float:
             f"{len(histogram.axes)}, counted from zero"
         )
     middle, spread = mean(histogram, axis), std(histogram, axis)
-    values = histogram.values().astype(np.float64)
+    cuts = histogram._stat_bins()
+    values = histogram.values(flow=True).astype(np.float64)[cuts]
     shape = [1] * values.ndim
     shape[axis] = -1
-    centres = np.broadcast_to(
-        histogram.axes[axis].root_centers()[1:-1].reshape(shape), values.shape
-    )
-    weights, apart = _looped(values), _looped(centres) - middle
-    terms = weights * apart * apart * apart
+    centres = histogram.axes[axis].root_centers()[cuts[axis]].reshape(shape)
+    weights = values.ravel()
+    apart = np.broadcast_to(centres, values.shape).ravel() - middle
+    terms = weights * apart * apart
     scale = spread * spread * spread
     if power == 4:
         terms, scale = terms * apart, scale * spread
     with np.errstate(all="ignore"):
-        found = np.float64(running(0.0, terms)) / (running(0.0, weights) * scale)
+        found = np.float64(total(0.0, (terms, apart))) / (running(0.0, weights) * scale)
     return float(found) - (3.0 if power == 4 else 0.0)
 
 
@@ -211,12 +244,12 @@ def integral(histogram: Histogram, low: Any, high: Any, width: bool) -> tuple[fl
     cut = tuple(slice(first, last + 1) for first, last in ranges)
     values = histogram.values(flow=True).astype(np.float64)[cut]
     squares = histogram.variances(flow=True)[cut]
-    if width:
-        size = np.ones(())
-        for axis, (first, last) in zip(histogram.axes, ranges, strict=False):
-            size = np.multiply.outer(size, axis.root_widths()[first : last + 1])
-        values, squares = values * size, squares * size * size
-    return running(0.0, values.ravel()), math.sqrt(running(0.0, squares.ravel()))
+    if not width:
+        return running(0.0, values.ravel()), math.sqrt(running(0.0, squares.ravel()))
+    size = np.ones(())
+    for axis, (first, last) in zip(histogram.axes, ranges, strict=False):
+        size = np.multiply.outer(size, axis.root_widths()[first : last + 1])
+    return total(0.0, (values, size)), math.sqrt(total(0.0, (squares * size, size)))
 
 
 def find_bin(histogram: Histogram, coordinates: Sequence[Any]) -> Any:
@@ -252,39 +285,83 @@ def interpolate(histogram: Histogram, x: Any) -> Any:
     found = axis.find_bin(points)
     low = np.clip(np.where(points <= centres[found], found - 1, found), 0, axis.nbins)
     y0, y1, x0, x1 = values[low], values[low + 1], centres[low], centres[low + 1]
-    line = y0 + (points - x0) * ((y1 - y0) / (x1 - x0))
+    line = fmuladd(points - x0, (y1 - y0) / (x1 - x0), y0)
     ends = np.where(points >= centres[axis.nbins], values[axis.nbins], line)
     result = np.where(points <= centres[1], values[1], ends)
     return float(result) if result.ndim == 0 else result
 
 
-def _corners(axis: Any, x: float) -> tuple[int, int, float]:
-    """The two bins whose centres are either side of ``x``, and how far along it is.
+def _nearest(axis: Axis, x: float) -> tuple[int, int, float, float]:
+    """The two bins ``TH2::Interpolate`` goes between along one axis, and their centres.
 
-    Past the first or the last centre both are that bin: the content is held
-    flat to the edge, as ROOT's ``TH2`` and ``TH3`` interpolation does.
+    Which half of its bin ``x`` is in says whether the next centre is above or below; past
+    the first or the last centre the bin is the same one twice, but the centres are not. ROOT
+    refuses a point off the axis, which is whoever calls this to do; here it is the axis' end.
     """
-    centres = axis.root_centers()
+    x = min(max(x, axis.low), axis.high)
     found = int(axis.find_bin(x))
-    low = found - 1 if x < centres[min(max(found, 0), axis.nbins + 1)] else found
-    if low < 1:
-        return 1, 1, 0.0
-    if low >= axis.nbins:
-        return axis.nbins, axis.nbins, 0.0
-    return low, low + 1, (x - centres[low]) / (centres[low + 1] - centres[low])
+    _lows, ups, widths = bin_edges(axis, [found])
+    low = found if float(ups[0]) - x <= float(widths[0]) / 2 else found - 1
+    centres = axis.root_centers()
+    one, two = float(centres[low]), float(centres[low + 1])
+    return max(low, 1), min(low + 1, axis.nbins), one, two
+
+
+def _interpolated_plane(histogram: Histogram, point: Sequence[float]) -> float:
+    """``TH2::Interpolate``, its four terms multiplied out and added in ROOT's order.
+
+    Its compiler fuses the first term into the second and each later one into the sum.
+    """
+    (x, y), axes = point, histogram.axes
+    binx1, binx2, x1, x2 = _nearest(axes[0], x)
+    biny1, biny2, y1, y2 = _nearest(axes[1], y)
+    values = histogram.values(flow=True).astype(np.float64)
+    size = (x2 - x1) * (y2 - y1)
+
+    def term(binx: int, biny: int, across: float) -> float:
+        return float(values[binx, biny]) / size * across
+
+    found = fmuladd(term(binx1, biny1, x2 - x), y2 - y, term(binx2, biny1, x - x1) * (y2 - y))
+    found = fmuladd(term(binx1, biny2, x2 - x), y - y1, found)
+    return fmuladd(term(binx2, biny2, x - x1), y - y1, found)
+
+
+def _along(axis: Axis, x: float) -> tuple[int, int, float]:
+    """The two bins ``TH3::Interpolate`` goes between along one axis, and how far along it is.
+
+    Off either end the centre is of a bin made up beside the last one, as wide as it, and both
+    bins are the last one: the content is held flat there.
+    """
+    centres, widths, nbins = axis.root_centers(), axis.root_widths(), axis.nbins
+    low = int(axis.find_bin(x))
+    low -= int(x < centres[low])
+
+    def centre(bin: int) -> float:
+        if bin == 0:
+            return float(centres[1] - widths[1])
+        return float(centres[nbins] + widths[nbins]) if bin == nbins + 1 else float(centres[bin])
+
+    start = centre(low)
+    part = (x - start) / (centre(low + 1) - start)
+    return min(max(low, 1), nbins), min(max(low + 1, 1), nbins), part
+
+
+def _between(one: Any, other: Any, part: float) -> Any:
+    """``one * (1 - part) + other * part``, whose first product is the one ROOT's compiler fuses."""
+    return fmuladd(one, 1 - part, other * part)
 
 
 def interpolate_grid(histogram: Histogram, point: Sequence[float]) -> float:
     """``TH2::Interpolate`` and ``TH3::Interpolate``: linear along each axis between the
     nearest bin centres, the edge bins' contents held flat beyond them."""
+    if len(histogram.axes) == 2:
+        return _interpolated_plane(histogram, [float(value) for value in point])
+    along = [_along(axis, float(x)) for axis, x in zip(histogram.axes, point, strict=True)]
     values = histogram.values(flow=True).astype(np.float64)
-    cells = [_corners(axis, float(x)) for axis, x in zip(histogram.axes, point, strict=True)]
-    total = 0.0
-    for corner in np.ndindex(*([2] * len(cells))):
-        weight = math.prod(t if c else 1 - t for (_, _, t), c in zip(cells, corner, strict=True))
-        index = tuple(high if c else low for (low, high, _), c in zip(cells, corner, strict=True))
-        total += weight * float(values[index]) if weight else 0.0
-    return total
+    corners = values[np.ix_(*[[low, high] for low, high, _ in along])]
+    for _, _, part in reversed(along):  # z first, then y, then x
+        corners = _between(corners[..., 0], corners[..., 1], part)
+    return float(corners)
 
 
 def extreme(histogram: Histogram, highest: bool) -> float:

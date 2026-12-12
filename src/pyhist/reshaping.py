@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from pymaths.contraction import accumulate, fmuladd
 
 from . import errors as _errors
 from .arithmetic import copied, put_statistics, reset_statistics
@@ -281,16 +282,20 @@ def _own_range(axis: Axis) -> tuple[int, int] | None:
 def _sum_range(axis: Axis, given: Any, flow: tuple[bool, bool] = (True, True)) -> tuple[int, int]:
     """The bins of a summed-out axis, as ROOT's projections take them.
 
-    Bins asked for are the ones summed, clamped to the axis. With none asked for it is the
-    range set on the axis, as ``TH2::DoProjection`` and ``TH3::Project3D`` read it; and with
-    no range every bin, the flow at each end too unless ``flow`` leaves that end out.
+    With none asked for it is the range set on the axis, as ``TH2::DoProjection`` and
+    ``TH3::Project3D`` read it; and with no range every bin, the flow at each end too unless
+    ``flow`` leaves that end out. Bins asked for are the ones summed, a last one below zero or
+    past the overflow being the overflow. A last one before the first is the range set on the
+    axis too, and with no range set it is what it says: no bin at all.
     """
-    if given is not None and int(given[1]) >= int(given[0]):
-        return max(int(given[0]), 0), min(int(given[1]), axis.nbins + 1)
     own = _own_range(axis)
-    if own is not None:
+    if given is None:
+        return own or (1 - int(flow[0]), axis.nbins + int(flow[1]))
+    first, last = int(given[0]), int(given[1])
+    if last < first and own is not None:
         return own
-    return 1 - int(flow[0]), axis.nbins + int(flow[1])
+    over = axis.nbins + 1
+    return max(first, 0), last if 0 <= last <= over else over
 
 
 def _window(histogram: Histogram, axis: int) -> tuple[int, int] | None:
@@ -340,7 +345,7 @@ def _taken(
         for axis in range(len(histogram.axes))
     )
     sums = _summed(histogram.values(flow=True).astype(np.float64)[cut], summed, kept)
-    squares = _summed((histogram.errors(flow=True) ** 2)[cut], summed, kept)
+    squares = _summed_squares(histogram.errors(flow=True)[cut], summed, kept)
     for position, axis in enumerate(kept):
         if axis in windows:
             sums = _windowed(sums, position, windows[axis], original)
@@ -427,8 +432,28 @@ def _summed(values: Any, summed: list[int], kept: list[int]) -> Any:
     their own order, so this does too rather than let NumPy add pairwise.
     """
     moved = values.transpose([*kept, *summed])
-    flat = moved.reshape(*moved.shape[: len(kept)], -1)
+    flat = moved.reshape(*moved.shape[: len(kept)], math.prod(moved.shape[len(kept) :]))
+    if not flat.shape[-1]:  # a range of no bins
+        return np.zeros(flat.shape[:-1])
     return np.add.accumulate(flat, axis=-1)[..., -1]
+
+
+def _summed_squares(errors: Any, summed: list[int], kept: list[int]) -> Any:
+    """Each output bin's ``err2 += exy*exy``, fused at every step where ROOT's compiler fuses.
+
+    The steps are taken for all the output bins at once, or the bins one at a time, whichever
+    is the fewer turns of a Python loop.
+    """
+    moved = errors.transpose([*kept, *summed])
+    shape = moved.shape[: len(kept)]
+    flat = moved.reshape(math.prod(shape), math.prod(moved.shape[len(kept) :]))
+    if flat.shape[1] > flat.shape[0]:
+        found = np.array([accumulate(0.0, row, row) for row in flat])
+    else:
+        found = np.zeros(len(flat))
+        for step in flat.T:
+            found = fmuladd(step, step, found)
+    return found.reshape(shape)
 
 
 def _matches(histogram: Histogram, total: float) -> bool:
@@ -602,8 +627,12 @@ def profiled(histogram: Histogram, along: int, name: str | None, bounds: Any) ->
 
 
 def _profile_range(axis: Axis, bounds: Any) -> tuple[int, int]:
-    """The bins a profile averages over, clamped the way ``DoProfile`` clamps them."""
+    """The bins a profile averages over, clamped the way ``DoProfile`` clamps them: those of
+    the range set on the axis when the last asked for, or left unsaid, is before the first."""
     first, last = (1, -1) if bounds is None else (int(bound) for bound in bounds)
+    own = _own_range(axis)
+    if last < first and own is not None:
+        return own
     if first < 0:
         first = 1
     if last < 0 or last > axis.nbins + 1:
