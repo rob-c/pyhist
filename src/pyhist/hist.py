@@ -22,7 +22,7 @@ from pymaths.contraction import fmuladd
 from . import arithmetic, compare, distribution, filling, fillrandom, moments, reshaping, slicing
 from . import errors as _errors
 from ._arrays import ARRAYS
-from .booking import AXIS_STYLE, FILL, LINE, MARKER, even_edges, histogram_members
+from .booking import AXIS_STYLE, FILL, LINE, MARKER, even_bins, even_edges, histogram_members
 from .booking import axis_members as _axis
 from .display import Displayed
 from .draw import bar, missing_picture, shade
@@ -160,18 +160,18 @@ class Axis:
         """ROOT's bin number for each ``x``, as ``TAxis::FindBin`` gives it.
 
         Zero is the underflow and ``nbins + 1`` the overflow, which takes the
-        upper edge of the last bin and a NaN too. An even axis works the bin
-        out as ROOT does, ``1 + int(nbins * (x - low) / (high - low))``, which
-        is not always the bin a search of the edges would find a hair from an
-        edge; an uneven one searches its edges, as ROOT does.
+        upper edge of the last bin and a NaN too. An even axis divides and
+        then asks the edges either side (:func:`~.booking.even_bins`); an
+        uneven one searches its edges, as ROOT does.
         """
         x = np.asarray(x, dtype=np.float64)
+        inside = (x >= self.low) & (x < self.high)
+        if self.even and x.ndim == 1 and inside.all():  # as most fills are: nothing to set apart
+            return np.asarray(even_bins(self.nbins, self.low, self.high, x))
         found = np.full(x.shape, self.nbins + 1, dtype=np.int64)
         found[x < self.low] = 0
-        inside = (x >= self.low) & (x < self.high)
         if self.even:
-            step = self.nbins * (x[inside] - self.low) / (self.high - self.low)
-            found[inside] = 1 + step.astype(np.int64)
+            found[inside] = even_bins(self.nbins, self.low, self.high, x[inside])
         else:
             found[inside] = np.searchsorted(self.edges(), x[inside], side="right")
         return found

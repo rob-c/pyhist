@@ -16,6 +16,7 @@ from pyhist import (
     Profile,
     SparseHistogram,
     chi2_test,
+    filling,
     kolmogorov_test,
     ndhist,
     use_error_types,
@@ -185,3 +186,70 @@ def test_quantiles_and_many_dimensional_axes_have_the_edges_worked_out(monkeypat
     row = ndhist.booked_axis(0, 50, -5.0, 5.0)
     assert ndhist.up_edge(row, 50) == WORKED_OUT[fuses]
     assert ndhist.low_edge(row, 1) == -5.0
+
+
+#: ``FindBin`` in ROOT 6.40.04, arm64, of each edge of an axis read from six decimals: the
+#: edges that are the double below the axis' own are the ones found a bin lower.
+FOUND = {
+    (50, -5.0, 5.0): (
+        "1 2 3 4 5 6 7 8 9 9 11 12 12 14 14 15 16 17 19 19 20 21 22 23 24 25 26 27 28 29 30 31 32 "
+        "33 34 35 37 37 38 39 40 41 42 43 44 45 47 48 48 49 51"
+    ),
+    (30, -5.0, 5.0): (
+        "1 1 3 4 4 6 7 7 9 10 10 12 13 13 15 16 16 18 19 19 21 22 22 24 25 25 27 28 28 30 31"
+    ),
+    (7, 0.1, 0.93): "1 1 3 3 5 5 7 8",
+    (13, -1.3, 2.6): "1 2 3 3 4 5 6 7 8 9 10 11 12 14",
+}
+
+
+def edges_to_six_places(nbins, low, high):
+    return [round(low + at * (high - low) / nbins, 6) for at in range(nbins + 1)]
+
+
+@pytest.mark.parametrize("axis", FOUND)
+def test_a_value_on_an_edge_goes_to_the_bin_root_puts_it_in(monkeypatch, axis):
+    monkeypatch.setattr(contraction, "CONTRACTS", True)
+    values, expected = edges_to_six_places(*axis), [int(bin) for bin in FOUND[axis].split()]
+    held = Histogram.book("h", axis).axes[0]
+    assert held.find_bin(values).tolist() == expected
+    assert [filling.one_bin(held, value) for value in values] == expected
+    row = ndhist.booked_axis(0, *axis)
+    assert [ndhist.find_bin(row, value) for value in values] == expected
+
+
+#: Axes fine and coarse: the last two have bins about as wide as the rounding of their edges.
+AXES = [
+    (50, -5.0, 5.0), (3, -1e-3, 1e-3), (1000, 0.0, 10.0), (24, 1e9, 1e9 + 86.4),
+    (4, 1e9, 1e9 + 1e-6), (9, 1e15, 1e15 + 2.0),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("fuses", [True, False])
+@pytest.mark.parametrize("axis", AXES)
+def test_every_way_to_find_a_bin_follows_roots_rule_beside_every_edge(monkeypatch, fuses, axis):
+    monkeypatch.setattr(contraction, "CONTRACTS", fuses)
+    nbins, low, high = axis
+    width = (high - low) / nbins
+    edges = low + width * np.arange(nbins + 1.0)
+    values = np.concatenate([edges, np.nextafter(edges, low), np.nextafter(edges, high)])
+    values = values[(values >= low) & (values < high)]
+    near = ((values - low) / width).astype(int)
+    below = contraction.fmuladd(near + 0.0, width, low)
+    above = contraction.fmuladd(near + 1.0, width, low)
+    expected = (1 + near - (values < below) + (above <= values)).tolist()
+    held = Histogram.book("h", axis).axes[0]
+    assert held.find_bin(values).tolist() == expected
+    assert [int(held.find_bin(value)) for value in values] == expected
+    assert [filling.one_bin(held, value) for value in values.tolist()] == expected
+
+
+def test_values_off_the_axis_and_on_it_are_told_apart_whether_filled_together_or_not():
+    values = np.array([-6.0, -5.0, 4.9, 5.0, np.inf, -np.inf, np.nan, 0.05])
+    together, apart = (Histogram.book("h", (50, -5.0, 5.0)) for _ in range(2))
+    together.fill(values)
+    for value in values.tolist():
+        filling.fill_one(apart, (value,), 1.0)
+    assert together.values(flow=True).tolist() == apart.values(flow=True).tolist()
+    assert together.axes[0].find_bin(values).tolist()[:7] == [0, 1, 50, 51, 51, 0, 51]
+    assert together.mean() == apart.mean() and together.std() == apart.std()

@@ -32,6 +32,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from pymaths.contraction import accumulate, accumulate_at, fmuladd
 
+from .booking import even_bin
+
 if TYPE_CHECKING:  # pragma: no cover - for the type checker, not for running
     from .hist import Axis, Histogram
     from .profile import Profile
@@ -232,8 +234,10 @@ def _histogram_part(
     if squares is not None:
         accumulate_at(squares, cells, weights, weights)
     kept = inside[part]
-    placed = [value[part][kept] for value in coordinates]
-    _add_moments(histogram._moment_homes(), axis_terms(weights[kept], placed))
+    placed = [value[part] for value in coordinates]
+    if not kept.all():
+        weights, placed = weights[kept], [value[kept] for value in placed]
+    _add_moments(histogram._moment_homes(), axis_terms(weights, placed))
 
 
 def one_bin(axis: Axis, x: float) -> int:
@@ -243,7 +247,7 @@ def one_bin(axis: Axis, x: float) -> int:
     if x < axis.low:
         return 0
     if axis.even:
-        return 1 + int(axis.nbins * (x - axis.low) / (axis.high - axis.low))
+        return even_bin(axis.nbins, axis.low, axis.high, x)
     return bisect.bisect_right(axis._edges, x)
 
 
