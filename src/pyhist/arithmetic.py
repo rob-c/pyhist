@@ -24,7 +24,7 @@ import numpy as np
 from pymaths.contraction import fmuladd
 
 from . import errors as _errors
-from .filling import add_to_cells, running, store_cells
+from .filling import add_to_cells, flow_counted, running, store_cells
 from .moments import integral, statistics
 
 if TYPE_CHECKING:  # pragma: no cover - for the type checker, not for running
@@ -104,13 +104,17 @@ def reset_statistics(histogram: Histogram) -> None:
     entries, the total squared over the sum of the squared errors. ROOT's
     own runs say so: ten fills of which two fell in the flow reset to ten
     entries, not eight, and a bin set to ``-3`` in an otherwise single-fill
-    histogram resets it to ``-2``.
+    histogram resets it to ``-2``. A histogram whose moments count what fell off
+    its axes has them all in its total weight already, and that is its entries.
     """
     core = histogram._core
     histogram._moment_homes()["fTsumw"]["fTsumw"] = 0.0
     core["fEntries"] = 1.0
     put_statistics(histogram, statistics(histogram))
-    core["fEntries"] = _entries_of_every_bin(histogram)
+    if flow_counted(histogram) and histogram.axes[0].range is None:
+        core["fEntries"] = abs(histogram._moment_homes()["fTsumw"]["fTsumw"])
+    else:
+        core["fEntries"] = _entries_of_every_bin(histogram)
 
 
 def _entries_of_every_bin(histogram: Histogram) -> float:

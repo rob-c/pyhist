@@ -22,7 +22,16 @@ from pymaths.contraction import fmuladd
 from . import arithmetic, compare, distribution, filling, fillrandom, moments, reshaping, slicing
 from . import errors as _errors
 from ._arrays import ARRAYS
-from .booking import AXIS_STYLE, FILL, LINE, MARKER, even_bins, even_edges, histogram_members
+from .booking import (
+    AXIS_STYLE,
+    FILL,
+    LINE,
+    MARKER,
+    NEUTRAL,
+    even_bins,
+    even_edges,
+    histogram_members,
+)
 from .booking import axis_members as _axis
 from .display import Displayed
 from .draw import bar, missing_picture, shade
@@ -659,9 +668,15 @@ class Histogram(Displayed):
         return len(self.axes)
 
     def _stat_bins(self) -> tuple[slice, ...]:
-        """The bins the sums are made from, along each axis: every bin on it and neither flow
-        bin - or the range set on it, which may hold one (``TH1::GetStats``)."""
-        ranges = [axis.range or (1, axis.nbins) for axis in self.axes]
+        """The bins ``GetStats`` makes the sums from."""
+        return self._moment_bins()
+
+    def _moment_bins(self) -> tuple[slice, ...]:
+        """The bins a moment is worked out from, along each axis: every bin on it and neither flow
+        bin - both, where what fell off the axes is counted - or the range set on it, which
+        may hold one (``TH1::GetSkewness``)."""
+        past = int(filling.flow_counted(self))
+        ranges = [axis.range or (1 - past, axis.nbins + past) for axis in self.axes]
         return tuple(slice(first, last + 1) for first, last in ranges)
 
     def _flat_inner(self, values: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
@@ -940,7 +955,7 @@ class Histogram(Displayed):
 
     def stat_overflows(self) -> int:
         """``GetStatOverflows``: this histogram's own ``EStatOverflows``, ``kNeutral`` until set."""
-        return int(self._core["fStatOverflows"])
+        return int(self._core.get("fStatOverflows", NEUTRAL))
 
     def set_stat_overflows(self, value: int) -> None:
         """``SetStatOverflows(flag)``: ``kIgnore``, ``kConsider`` or ``kNeutral``."""
