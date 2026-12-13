@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 import numpy as np
+from pymaths.contraction import fmuladd
 
 __all__ = [
     "AXIS_STYLE",
@@ -25,6 +26,10 @@ __all__ = [
     "Binning",
     "axis_members",
     "binning",
+    "even_bin",
+    "even_bins",
+    "even_edge",
+    "even_edges",
     "histogram_members",
     "profile_members",
     "split_title",
@@ -136,6 +141,85 @@ def _even(nbins: int, low: float, high: float) -> Binning:
             f"one, and both finite"
         )
     return Binning(nbins, low, high, np.zeros(0))
+
+
+def even_edge(nbins: int, low: float, high: float, bin: int) -> float:
+    """Where ``bin`` of an evenly binned axis ends, as ``TAxis::GetBinUpEdge`` works it out.
+
+    The last bin's is worked out too, not read from the axis: 50 bins from -5 to 5 end at
+    5.000000000000001 where ROOT's compiler fuses, though the axis' own limit is 5.
+    """
+    return float(fmuladd(float(bin), (high - low) / nbins, low))
+
+
+def even_edges(nbins: int, low: float, high: float) -> np.ndarray[Any, Any]:
+    """The edges of an evenly binned axis: a width at a time from its low end, then its high end.
+
+    The inner ones are multiplied and added in one rounding where ROOT's compiler fuses the two.
+    Whatever asks whether edges are even must ask it of these, or an axis would be thought to
+    say edges that it gives back a bit away.
+    """
+    width = (high - low) / nbins
+    return np.append(fmuladd(np.arange(float(nbins)), width, low), high)
+
+
+#: How near an edge, in bins and for each of the numbers it is worked out from, a value must be
+#: for rounding to put it on the wrong side: a few units in the last place of a double.
+_ROUNDING = 2.0**-49
+#: The doubt past which an axis' bins are hardly wider than the rounding of their edges, so that
+#: both of a bin's edges have to be asked and not only the nearer one.
+_COARSE = 0.25
+
+
+def _asked(near: Any, low: float, width: float, x: Any) -> Any:
+    """ROOT 6.40's ``TAxis::FindFixBin``, as it is written: the bin a division found, and one
+    either way if the edges either side of it, fused where they are in ROOT, say otherwise."""
+    below, above = fmuladd(near + 0.0, width, low), fmuladd(near + 1.0, width, low)
+    return 1 + near - (x < below) + (above <= x)
+
+
+def even_bin(nbins: int, low: float, high: float, x: float) -> int:
+    """``TAxis::FindFixBin`` of a value inside an evenly binned axis, as ROOT 6.40 finds it.
+
+    ROOT divides by the width and then asks the bin's two edges (:func:`_asked`). Dividing
+    alone put -4.4 in the third bin of 50 from -5 to 5, though the fourth starts there. Only a
+    value within rounding of an edge can be moved, and only by that edge, so a fill anywhere
+    else asks for none. The division is wrong by a part of the bins counted, and an edge by a
+    part of the larger end of the axis, so the doubt is that part of both.
+    """
+    width = (high - low) / nbins
+    steps = (x - low) / width
+    near = int(steps)
+    doubt = _ROUNDING * (nbins + (abs(low) + abs(high)) / width)
+    if doubt < steps - near < 1.0 - doubt:
+        return 1 + near
+    if doubt > _COARSE:
+        return int(_asked(near, low, width, x))
+    edge = float(near) if steps - near < 0.5 else near + 1.0
+    return int(edge) + (fmuladd(edge, width, low) <= x)
+
+
+def even_bins(nbins: int, low: float, high: float, x: np.ndarray[Any, Any]) -> Any:
+    """:func:`even_bin` of every value of an array, each already known to be inside the axis."""
+    width = (high - low) / nbins
+    steps = (x - low) / width
+    near = steps.astype(np.int64)
+    doubt = _ROUNDING * (nbins + (abs(low) + abs(high)) / width)
+    if doubt > _COARSE:
+        return _asked(near, low, width, x)
+    edge = np.rint(steps)
+    steps -= edge
+    unsure = np.abs(steps, out=steps) <= doubt
+    count = int(np.count_nonzero(unsure))
+    near += 1
+    if 4 * count > len(x) > nbins:  # each edge worked out once, then looked up
+        found = edge.astype(np.int64)
+        edges = fmuladd(np.arange(nbins + 1.0), width, low)
+        return np.where(unsure, found + (edges.take(found) <= x), near)
+    if count:
+        edge = edge[unsure]
+        near[unsure] = edge.astype(np.int64) + (fmuladd(edge, width, low) <= x[unsure])
+    return near
 
 
 def split_title(title: str) -> tuple[str, list[str]]:

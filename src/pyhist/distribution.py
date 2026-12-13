@@ -18,6 +18,7 @@ from pymaths import smooth_array
 
 from . import errors as _errors
 from .arithmetic import copied, reset
+from .booking import even_edge
 from .filling import store_cells
 from .reshaping import _low_edge
 
@@ -140,7 +141,7 @@ def _up_edge(axis: Axis, bin: int) -> float:
     """``TAxis::GetBinUpEdge``, which works an edge out as if even past the uneven ones."""
     if not axis.even and 0 < bin <= axis.nbins:
         return float(axis.edges()[bin])
-    return axis.low + bin * ((axis.high - axis.low) / axis.nbins)
+    return even_edge(axis.nbins, axis.low, axis.high, bin)
 
 
 def _search(integral: np.ndarray[Any, Any], value: float) -> int:

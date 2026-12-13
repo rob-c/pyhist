@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from pymaths.contraction import fmuladd
 
+from .booking import even_bin, even_edge
 from .fillrandom import AXIS_RANGE
 
 __all__ = [
@@ -127,9 +128,6 @@ def booked_axis(
 def find_bin(row: dict[str, Any], x: float) -> int:
     """``TAxis::FindBin`` of one value, as ROOT 6.40 finds it: 0 below, ``nbins + 1`` at or
     above the top - and for a NaN - and in between the bin whose edges hold it.
-
-    An evenly binned axis divides by the width and then moves one bin either way if the
-    division rounded across an edge, so the bin found is the one its own edges say.
     """
     low, high, nbins = row["fXmin"], row["fXmax"], row["fNbins"]
     if x < low:
@@ -139,9 +137,7 @@ def find_bin(row: dict[str, Any], x: float) -> int:
     edges = row["fXbins"]
     if len(edges):
         return int(np.searchsorted(edges, x, side="right"))
-    width = (high - low) / nbins
-    near = int((x - low) / width)
-    return 1 + near - int(x < low + width * near) + int(low + width * (near + 1) <= x)
+    return even_bin(nbins, low, high, x)
 
 
 def low_edge(row: dict[str, Any], bin: int) -> float:
@@ -149,7 +145,7 @@ def low_edge(row: dict[str, Any], bin: int) -> float:
     edges, nbins = row["fXbins"], int(row["fNbins"])
     if len(edges) and 1 <= bin <= nbins + 1:
         return float(edges[bin - 1])
-    return float(row["fXmin"] + (bin - 1) * ((row["fXmax"] - row["fXmin"]) / nbins))
+    return even_edge(nbins, row["fXmin"], row["fXmax"], bin - 1)
 
 
 def up_edge(row: dict[str, Any], bin: int) -> float:
@@ -157,7 +153,7 @@ def up_edge(row: dict[str, Any], bin: int) -> float:
     edges, nbins = row["fXbins"], int(row["fNbins"])
     if len(edges) and 1 <= bin <= nbins:
         return float(edges[bin])
-    return float(row["fXmin"] + bin * ((row["fXmax"] - row["fXmin"]) / nbins))
+    return even_edge(nbins, row["fXmin"], row["fXmax"], bin)
 
 
 def ranged(row: dict[str, Any]) -> bool:
