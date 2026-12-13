@@ -37,8 +37,9 @@ class _Outline:
     """
 
     def __init__(self, xs: Sequence[float], ys: Sequence[float]) -> None:
-        self.low, self.count = min(ys), max(1, len(xs) // 4)
-        self.scale = self.count / ((max(ys) - self.low) or 1.0)
+        self.left, self.right = min(xs), max(xs)
+        self.low, self.high, self.count = min(ys), max(ys), max(1, len(xs) // 4)
+        self.scale = self.count / ((self.high - self.low) or 1.0)
         self.bands: list[list[tuple[float, float, float, float]]] = [[] for _ in range(self.count)]
         j = len(xs) - 1
         for i in range(len(xs)):
@@ -218,7 +219,13 @@ class PolyBins:
         return {key: tuple(value) for key, value in found.items()}
 
     def _holds(self, index: int, x: float, y: float) -> bool:
-        return any(outline.holds(x, y) for outline in self._outlines[index])
+        """Whether one of the bin's polygons holds the point. A country of a hundred islands
+        has a box nearly any point near it is in, and each island one that hardly any is."""
+        for outline in self._outlines[index]:
+            if outline.left <= x <= outline.right and outline.low <= y <= outline.high:
+                if outline.holds(x, y):
+                    return True
+        return False
 
     def moments(self, w: float, x: float, y: float) -> None:
         """One fill's moments: the weight, its square, and x's and y's, which only a fill
