@@ -185,6 +185,35 @@ class PolyBins:
                     return index + 1
         return -5
 
+    def holding(self, x: float, y: float) -> list[int]:
+        """Every bin holding ``(x, y)``, in the order they were added: a point on the edge
+        two bins share, or where they overlap, is in both, and a profile's fill - unlike a
+        histogram's, which stops at the first - goes into each of them.
+
+        A point outside the axes is looked for in the nearest cell of the search grid, as
+        a point within them is in its own.
+        """
+        table = self._table if self._table is not None else self.grid()
+        ox, oy, sx, sy, nx, ny = self._fast
+        key = (min(max(int((x - ox) / sx), 0), nx - 1),
+               min(max(int((y - oy) / sy), 0), ny - 1))  # fmt: skip
+        boxes, found = self._boxed, []
+        for index in table.get(key, ()):
+            box = boxes[index]
+            if box[0] <= x <= box[1] and box[2] <= y <= box[3] and self._holds(index, x, y):
+                found.append(index + 1)
+        return found
+
+    def region(self, x: float, y: float) -> int:
+        """The region round the axes ``(x, y)`` is in, -1 to -9: -5 is within them."""
+        row = -1 if y > self.yrange[1] else -4 if y > self.yrange[0] else -7
+        return row + (-2 if x > self.xrange[1] else -1 if x > self.xrange[0] else 0)
+
+    def inside(self, number: int, x: float, y: float) -> bool:
+        """Whether the bin of this number - there is one, from 1 - holds ``(x, y)``."""
+        self.grid()
+        return 0 < number <= len(self.polygons) and self._holds(number - 1, x, y)
+
     def partition(self, nx: int, ny: int) -> None:
         """``ChangePartition``: how many cells the search grid has along each axis."""
         self.steps, self._table = (max(1, int(nx)), max(1, int(ny))), None
