@@ -228,6 +228,14 @@ class Profile(Histogram):
     def _moment_axes(self) -> int:
         return len(self.axes) + 1
 
+    def _stat_bins(self) -> tuple[slice, ...]:
+        """The bins a profile's sums are made from: a three-dimensional one never takes a
+        flow bin, as ``TProfile3D::GetStats`` does not ask whether they are counted."""
+        if len(self.axes) < 3:
+            return super()._stat_bins()
+        ranges = [axis.range or (1, axis.nbins) for axis in self.axes]
+        return tuple(slice(first, last + 1) for first, last in ranges)
+
     def _bin_terms(self) -> dict[str, filling.Term]:
         """``TProfile::GetStats`` from the bins: the weights, and the sums they average."""
         weights = self._flat_inner(self.bin_entries(True))

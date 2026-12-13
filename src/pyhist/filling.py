@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from pymaths.contraction import accumulate, accumulate_at, fmuladd
 
-from .booking import even_bin
+from .booking import NEUTRAL, even_bin
 
 if TYPE_CHECKING:  # pragma: no cover - for the type checker, not for running
     from .hist import Axis, Histogram
@@ -43,9 +43,11 @@ __all__ = [
     "add_to_cells",
     "axis_terms",
     "arrays",
+    "count_flow",
     "fill_histogram",
     "fill_profile",
     "fill_profile_one",
+    "flow_counted",
     "global_bins",
     "one_values",
     "running",
@@ -118,6 +120,33 @@ def _inside(bins: Sequence[Any], axes: Sequence[Axis]) -> Any:
     for found, axis in zip(bins, axes, strict=False):
         inside &= (found >= 1) & (found <= axis.nbins)
     return inside
+
+
+#: Whether a histogram with no flag of its own counts in its moments what fell off its axes,
+#: which is not so until :func:`count_flow` says it is.
+_FLOW = {"counted": False}
+
+#: A histogram's own ``fStatOverflows`` that says so; ``NEUTRAL`` asks :data:`_FLOW`.
+CONSIDER = 1
+
+
+def count_flow(counted: bool) -> None:
+    """Say for every histogram with no flag of its own whether a fill off its axes counts
+    in the moments - ``fgStatOverflows`` - from the next fill on."""
+    _FLOW["counted"] = bool(counted)
+
+
+def flow_counted(histogram: Histogram) -> bool:
+    """Does this histogram count in its moments what fell off its axes?"""
+    own = int(histogram._core.get("fStatOverflows", NEUTRAL))
+    return own == CONSIDER or (own == NEUTRAL and _FLOW["counted"])
+
+
+def _counted(histogram: Histogram, bins: Sequence[Any]) -> Any:
+    """Which fills add to the moments: those on every axis, or every one of them."""
+    if flow_counted(histogram):
+        return np.ones(len(bins[0]), dtype=bool)
+    return _inside(bins, histogram.axes)
 
 
 def _unit_until(weights: Any) -> int:
@@ -211,7 +240,7 @@ def fill_histogram(histogram: Histogram, coordinates: Sequence[Any], weights: An
     """``TH1::Fill``, ``TH2::Fill`` or ``TH3::Fill`` for every entry, in order."""
     bins = [axis.find_bin(value) for axis, value in zip(histogram.axes, coordinates, strict=False)]
     cells = global_bins(bins, histogram._widths)
-    inside = _inside(bins, histogram.axes)
+    inside = _counted(histogram, bins)
     split = len(weights) if histogram._sumw2() is not None else _unit_until(weights)
     for part in (slice(0, split), slice(split, None)):
         if part.start == split and split < len(weights):
@@ -289,7 +318,7 @@ def fill_one(histogram: Histogram, coordinates: Sequence[float], weight: float) 
     _add_one_cell(cells, cell, weight)
     if squares is not None:
         squares[cell] = fmuladd(weight, weight, float(squares[cell]))
-    if inside:
+    if inside or flow_counted(histogram):
         _add_one_terms(histogram._moment_terms(), weight, coordinates)
     return cell
 
@@ -360,7 +389,7 @@ def fill_profile(profile: Profile, coordinates: Sequence[Any], values: Any, weig
         values, weights = values[kept], weights[kept]
     bins = [axis.find_bin(value) for axis, value in zip(profile.axes, coordinates, strict=False)]
     cells = global_bins(bins, profile._widths)
-    inside = _inside(bins, profile.axes)
+    inside = _counted(profile, bins)
     split = len(weights) if profile._bin_sumw2() is not None else _unit_until(weights)
     for part in (slice(0, split), slice(split, None)):
         if part.start == split and split < len(weights):
@@ -384,7 +413,8 @@ def fill_profile_one(
     if not _counted_value(profile, value):
         return cell
     _profile_sums(profile, cell, weight, value)
-    if all(1 <= found <= axis.nbins for found, axis in zip(bins, profile.axes, strict=False)):
+    on = all(1 <= found <= axis.nbins for found, axis in zip(bins, profile.axes, strict=False))
+    if on or flow_counted(profile):
         _profile_moments(profile, coordinates, weight, value)
     return cell
 

@@ -195,7 +195,7 @@ def central_moment(histogram: Histogram, axis: int, power: int) -> float:
             f"{len(histogram.axes)}, counted from zero"
         )
     middle, spread = mean(histogram, axis), std(histogram, axis)
-    cuts = histogram._stat_bins()
+    cuts = histogram._moment_bins()
     values = histogram.values(flow=True).astype(np.float64)[cuts]
     shape = [1] * values.ndim
     shape[axis] = -1
