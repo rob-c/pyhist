@@ -51,3 +51,16 @@ def test_a_point_is_found_whatever_the_number_of_cells_and_a_copy_keeps_that():
     assert (bins.steps, bins.find(2.0, 2.0), bins.find(3.9, 3.9)) == ((25, 25), 1, -5)
     bins.partition(9, 0)
     assert (bins.copy().steps, bins.find(2.0, 2.0)) == ((9, 1), 1)
+
+
+def test_a_point_in_the_box_of_a_bin_of_islands_is_in_the_bin_only_on_one_of_them():
+    """And is not looked for on an island whose own box it is outside of."""
+    bins = PolyBins((0.0, 10.0), (0.0, 10.0), False)
+    corners = [(1.0, 1.0), (7.0, 1.0), (1.0, 7.0), (7.0, 7.0)]
+    bins.add([([x, x + 2, x + 1], [y, y, y + 2]) for x, y in corners])
+    points = [(2.0, 1.5), (8.0, 2.0), (2.0, 8.0), (8.0, 8.5), (5.0, 1.5), (2.0, 5.0), (1.1, 2.9)]
+    assert [bins.find(x, y) for x, y in points] == [1, 1, 1, 1, -5, -5, -5]
+    tried = []
+    for island in bins._outlines[0]:
+        island.holds = lambda x, y, at=island.left: bool(tried.append(at))
+    assert bins.find(8.0, 8.5) == -5 and tried == [7.0]
